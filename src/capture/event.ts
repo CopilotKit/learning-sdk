@@ -1,0 +1,38 @@
+/** Validate a collector event and take a JSON snapshot of its payload. */
+export function parseTrajectoryEvent(input: unknown): {
+  type: "CUSTOM";
+  name: string;
+  timestamp: number;
+  value: unknown;
+} {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new TypeError("Expected a trajectory event object.");
+  }
+
+  const { type, name, timestamp, value } = input as Record<string, unknown>;
+  if (
+    type !== "CUSTOM" ||
+    typeof name !== "string" ||
+    name.length === 0 ||
+    name.length > 400 ||
+    Array.from(name).length > 200 ||
+    typeof timestamp !== "number" ||
+    !Number.isFinite(timestamp) ||
+    timestamp <= 0 ||
+    timestamp >= 253_402_300_800_000
+  ) {
+    throw new TypeError("Expected a CUSTOM event with a valid name and timestamp.");
+  }
+
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    throw new TypeError("The trajectory event value must be JSON-serializable.");
+  }
+  if (json === undefined) {
+    throw new TypeError("The trajectory event value must be JSON-serializable.");
+  }
+
+  return { type, name, timestamp, value: JSON.parse(json) as unknown };
+}

@@ -1,0 +1,62 @@
+{
+  "name": "learning-sdk",
+  "version": "0.1.0",
+  "description": "Capture product evidence and exchange ATIF trajectories with CopilotKit Learning.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CopilotKit/learning-sdk.git"
+  },
+  "packageManager": "pnpm@10.25.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./capture": {
+      "types": "./dist/capture/index.d.ts",
+      "import": "./dist/capture/index.js"
+    },
+    "./capture/server": {
+      "types": "./dist/capture/server.d.ts",
+      "import": "./dist/capture/server.js"
+    },
+    "./atif": {
+      "types": "./dist/atif/index.d.ts",
+      "import": "./dist/atif/index.js"
+    },
+    "./evidence/server": {
+      "types": "./dist/evidence/server.d.ts",
+      "import": "./dist/evidence/server.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run tests --exclude tests/package.test.mjs",
+    "test:package": "node --test tests/package.test.mjs",
+    "lint": "biome check --error-on-warnings src tests",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "effect": "^4.1.4",
+    "fast-sha256": "1.3.0",
+    "fflate": "0.8.3",
+    "xstate": "^5.33.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.7",
+    "@types/node": "22.20.0",
+    "esbuild": "0.27.7",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}

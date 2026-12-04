@@ -1,0 +1,76 @@
+import { expect, it, vi } from "vitest";
+import { createTrajectoryGrantIssuer } from "../src/capture/server";
+
+const id = "92f19764-39bd-490a-81b9-93ef810a7012";
+const config = {
+  apiKey: "test-project-credential",
+  appApiUrl: "https://app.example",
+  gatewayUrl: "wss://realtime.example/client",
+};
+const source = { trajectoryId: id, appUserId: "verified-user", appUserName: "Casey" };
+
+it("uses the server's Project credential, identity, and configured gateway for a one-use grant", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+    Response.json({
+      trajectoryId: id,
+      joinToken: "single-use",
+      realtime: { clientUrl: "wss://other.example" },
+    }),
+  );
+  const issue = createTrajectoryGrantIssuer({ ...config, fetch: fetcher });
+  expect(await issue(source)).toEqual({
+    joinToken: "single-use",
+    realtime: { clientUrl: config.gatewayUrl, topic: `trajectory:${id}` },
+  });
+  const first = fetcher.mock.calls[0];
+  if (!first) throw new Error("Expected a grant request.");
+  const [url, init] = first;
+  expect(String(url)).toBe("https://app.example/api/trajectories/join");
+  expect(init?.redirect).toBe("error");
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-project-credential");
+  expect(JSON.parse(String(init?.body))).toEqual(source);
+});
+
+it.each([
+  [409, "TRAJECTORY_CLOSED", "TRAJECTORY_CLOSED"],
+  [409, "TRAJECTORY_APP_USER_CONFLICT", "TRAJECTORY_APP_USER_CONFLICT"],
+  [409, "SOME_OTHER_CONFLICT", "CONNECTION_FAILED"],
+  [503, "TRAJECTORIES_ENTITLEMENT_UNAVAILABLE", "ENTITLEMENT_UNAVAILABLE"],
+])(
+  "preserves scoped denial without exposing upstream body (%i, %s)",
+  async (status, upstreamCode, code) => {
+    const issue = createTrajectoryGrantIssuer({
+      ...config,
+      fetch: async () =>
+        Response.json(
+          { error: { code: upstreamCode, message: config.apiKey } },
+          { status: Number(status) },
+        ),
+    });
+    const err = await issue(source).catch((e) => e);
+    expect(err).toMatchObject({ status, code });
+    expect(String(err)).not.toContain(config.apiKey);
+  },
+);
+
+it("refuses a grant belonging to another trajectory and never forwards the token", async () => {
+  const issue = createTrajectoryGrantIssuer({
+    ...config,
+    fetch: async () =>
+      Response.json({ trajectoryId: crypto.randomUUID(), joinToken: "other-token" }),
+  });
+  await expect(issue(source)).rejects.toMatchObject({ status: 502, code: "INVALID_GRANT" });
+});
+
+it("refuses an absent identity before contacting Intelligence", async () => {
+  const fetcher = vi.fn<typeof fetch>();
+  const issue = createTrajectoryGrantIssuer({ ...config, fetch: fetcher });
+  await expect(issue({ ...source, appUserId: "  " })).rejects.toMatchObject({ status: 400 });
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("returns a safe configuration error for a malformed endpoint", () => {
+  expect(() =>
+    createTrajectoryGrantIssuer({ ...config, appApiUrl: "bad private configuration" }),
+  ).toThrowError(expect.objectContaining({ code: "INVALID_CAPTURE_CONFIG" }));
+});
