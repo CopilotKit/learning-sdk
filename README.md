@@ -85,7 +85,7 @@ Change `@copilotkit/learning-sdk/capture`, `/capture/server` and `/atif` imports
 
 ## Build and test
 
-Use Node 22 or later, pnpm 10.25.0, Python 3.10 or later and uv. From a clean checkout run:
+The root event validator supports both `import` and `require`. To build the SDK and run the complete suite, use Node 20.19.6, Node 22.12 or later, pnpm 10.25.0, Python 3.10 or later and uv. From a clean checkout run:
 
 ```sh
 pnpm install --frozen-lockfile

@@ -12,6 +12,8 @@ jobs:
     strategy:
       matrix:
         include:
+          - node: 20.19.6
+            python: '3.10'
           - node: 22
             python: '3.10'
           - node: 24

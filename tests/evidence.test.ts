@@ -5,7 +5,7 @@ import { createEvidenceSubmitter } from "../src/evidence/server";
 const config = {
   appApiUrl: "https://app.example",
   organizationId: "my-org",
-  projectId: "my-project",
+  projectId: "42",
   apiKey: "test-project-key",
 };
 const batch = {
@@ -35,7 +35,7 @@ it("submits verified scope and stable bytes over authenticated HTTP, including a
   expect(await submit(batch)).toEqual(receipt);
   for (const [url, init] of fetcher.mock.calls) {
     expect(String(url)).toBe(
-      "https://app.example/api/v2/organizations/my-org/projects/my-project/learning-evidence/sources/importer/batches",
+      "https://app.example/api/v2/organizations/my-org/projects/42/learning-evidence/sources/importer/batches",
     );
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-project-key");
     expect(init?.redirect).toBe("error");
@@ -81,4 +81,27 @@ it("refuses unpaired surrogate text before claiming a digest of UTF-8 bytes", as
     code: "INVALID_BATCH",
   });
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("uses the same scope and subject limits as Source Ingest", async () => {
+  const organizationId = "é".repeat(200);
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(receipt));
+  const submit = createEvidenceSubmitter({
+    ...config,
+    organizationId,
+    projectId: "2147483647",
+    fetch: fetcher,
+  });
+  expect(await submit(batch)).toEqual(receipt);
+  expect(String(fetcher.mock.calls[0]?.[0])).toContain(
+    `/organizations/${encodeURIComponent(organizationId)}/projects/2147483647/`,
+  );
+  for (const projectId of ["proj", "0", "01", "2147483648"])
+    expect(() => createEvidenceSubmitter({ ...config, projectId })).toThrow(
+      "INVALID_SUBMISSION_CONFIG",
+    );
+  await expect(submit({ ...batch, appUserId: "bad\u0085user" })).rejects.toMatchObject({
+    code: "INVALID_BATCH",
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

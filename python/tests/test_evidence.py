@@ -29,7 +29,7 @@ class EvidenceTest(unittest.TestCase):
         self.client = EvidenceSubmitter(
             app_api_url=self.server.url,
             organization_id="org",
-            project_id="proj",
+            project_id="42",
             api_key="test-key",
         )
 
@@ -40,7 +40,7 @@ class EvidenceTest(unittest.TestCase):
         first, second = self.server.requests
         self.assertEqual(
             first["path"],
-            "/api/v2/organizations/org/projects/proj/learning-evidence/sources/importer/batches",
+            "/api/v2/organizations/org/projects/42/learning-evidence/sources/importer/batches",
         )
         self.assertEqual(first["body"], second["body"])
         self.assertEqual(first["body"]["content"], BATCH["content"])
@@ -66,3 +66,32 @@ class EvidenceTest(unittest.TestCase):
             ):
                 self.client.submit(**{**BATCH, **patch})
         self.assertEqual(self.server.requests, [])
+
+    def test_project_org_and_subject_follow_wire_limits(self):
+        org = "é" * 200
+        from urllib.parse import quote
+
+        client = EvidenceSubmitter(
+            app_api_url=self.server.url,
+            organization_id=org,
+            project_id="2147483647",
+            api_key="test-key",
+        )
+        self.assertEqual(client.submit(**BATCH), RECEIPT)
+        self.assertIn(
+            "/organizations/" + quote(org, safe="") + "/projects/2147483647/",
+            self.server.requests[0]["path"],
+        )
+        for invalid in ["proj", "0", "01", "2147483648"]:
+            with self.assertRaisesRegex(
+                EvidenceSubmissionError, "^INVALID_SUBMISSION_CONFIG$"
+            ):
+                EvidenceSubmitter(
+                    app_api_url=self.server.url,
+                    organization_id="org",
+                    project_id=invalid,
+                    api_key="test-key",
+                )
+        with self.assertRaisesRegex(EvidenceSubmissionError, "^INVALID_BATCH$"):
+            client.submit(**{**BATCH, "app_user_id": "bad\u0085user"})
+        self.assertEqual(len(self.server.requests), 1)

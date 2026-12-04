@@ -30,7 +30,7 @@ assert.equal(
 const submit = createEvidenceSubmitter({
   appApiUrl: "https://intelligence.example",
   organizationId: "org",
-  projectId: "proj",
+  projectId: "42",
   apiKey: "example",
   fetch: async () => Response.json({ code: "IDEMPOTENCY_KEY_CONFLICT" }, { status: 409 }),
 });

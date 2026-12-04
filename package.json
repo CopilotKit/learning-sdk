@@ -9,36 +9,40 @@
     "url": "git+https://github.com/CopilotKit/learning-sdk.git"
   },
   "packageManager": "pnpm@10.25.0",
-  "engines": {
-    "node": ">=22"
-  },
   "files": [
     "dist"
   ],
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      },
+      "default": "./dist/index.js"
     },
     "./capture": {
       "types": "./dist/capture/index.d.ts",
-      "import": "./dist/capture/index.js"
+      "default": "./dist/capture/index.js"
     },
     "./capture/server": {
       "types": "./dist/capture/server.d.ts",
-      "import": "./dist/capture/server.js"
+      "default": "./dist/capture/server.js"
     },
     "./atif": {
       "types": "./dist/atif/index.d.ts",
-      "import": "./dist/atif/index.js"
+      "default": "./dist/atif/index.js"
     },
     "./evidence/server": {
       "types": "./dist/evidence/server.d.ts",
-      "import": "./dist/evidence/server.js"
+      "default": "./dist/evidence/server.js"
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/build-root-cjs.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests --exclude tests/package.test.mjs",
     "test:package": "node --test tests/package.test.mjs",

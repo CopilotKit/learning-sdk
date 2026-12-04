@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import re
+import unicodedata
 from collections.abc import Sequence
 from typing import Literal, TypedDict, cast
 from urllib.parse import quote
@@ -59,8 +60,11 @@ class EvidenceSubmitter:
         except ValueError:
             raise EvidenceSubmissionError(500, "INVALID_SUBMISSION_CONFIG") from None
         if not (
-            _is_id(organization_id)
-            and _is_id(project_id)
+            isinstance(organization_id, str)
+            and 1 <= utf16_length(organization_id) <= 255
+            and isinstance(project_id, str)
+            and re.fullmatch(r"[1-9][0-9]{0,9}", project_id)
+            and int(project_id) <= 2147483647
             and isinstance(api_key, str)
             and api_key.strip()
         ):
@@ -87,7 +91,7 @@ class EvidenceSubmitter:
             all(_is_id(value) for value in (source_id, batch_id, trajectory_id))
             and isinstance(app_user_id, str)
             and 1 <= utf16_length(app_user_id) <= 255
-            and not any(ord(c) < 32 or ord(c) == 127 for c in app_user_id)
+            and not any(unicodedata.category(c) == "Cc" for c in app_user_id)
             and isinstance(format, str)
             and format in _FORMATS
             and isinstance(content, str)

@@ -6,6 +6,11 @@ import { serverEndpoint } from "../server-endpoint.js";
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
 // In Unicode mode, valid surrogate pairs match a single non-surrogate code point.
 const utf8 = z.string().refine((value) => !/[\ud800-\udfff]/u.test(value));
+const projectId = z
+  .string()
+  .regex(/^[1-9]\d{0,9}$/u)
+  .refine((value) => Number(value) <= 2147483647);
+const organizationId = utf8.min(1).max(255);
 const contentLimit = 1024 * 1024;
 const batchSchema = z.strictObject({
   sourceId: id,
@@ -14,10 +19,7 @@ const batchSchema = z.strictObject({
   appUserId: utf8
     .min(1)
     .max(255)
-    .refine(
-      (value) =>
-        !Array.from(value).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127),
-    ),
+    .refine((value) => !/\p{Cc}/u.test(value)),
   format: z.enum(["ag-ui", "atif", "claude-code", "codex", "otlp", "recording-interpretation"]),
   content: utf8.min(1).max(contentLimit),
   gaps: z.array(utf8.min(1).max(256)).max(64).optional(),
@@ -55,8 +57,8 @@ export function createEvidenceSubmitter(config: {
   const base = serverEndpoint(config.appApiUrl, "https:");
   if (
     !base ||
-    !id.safeParse(config.organizationId).success ||
-    !id.safeParse(config.projectId).success ||
+    !organizationId.safeParse(config.organizationId).success ||
+    !projectId.safeParse(config.projectId).success ||
     !config.apiKey.trim()
   )
     throw new EvidenceSubmissionError(500, "INVALID_SUBMISSION_CONFIG");
