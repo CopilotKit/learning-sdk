@@ -13,7 +13,9 @@ cd "$work/consumer"
 printf '%s\n' '{"name":"learning-consumer","private":true,"type":"module"}' > package.json
 npm install --ignore-scripts --no-audit --no-fund "$work"/artifacts/*.tgz
 cp "$project/scripts/consumer.ts" "$project/scripts/browser-consumer.ts" .
-"$project/node_modules/.bin/tsc" --strict --skipLibCheck --target es2022 --module nodenext --typeRoots "$project/node_modules/@types" consumer.ts
+sed -n '/^```ts$/,/^```$/p' "$project/CAPTURE.md" | sed '/^```/d' > capture-guide.ts
+test -s capture-guide.ts
+"$project/node_modules/.bin/tsc" --strict --skipLibCheck --target es2022 --module nodenext --typeRoots "$project/node_modules/@types" consumer.ts capture-guide.ts
 node consumer.js
 cp "$project/scripts/root-consumer.cjs" .
 node root-consumer.cjs
