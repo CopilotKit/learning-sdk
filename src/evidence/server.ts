@@ -29,7 +29,8 @@ const receiptSchema = z.object({
   batchId: id,
   trajectoryId: id,
   revisionId: id,
-  eventCount: z.int().min(0).max(4096),
+  // The seal counts all events through this revision, across every accepted file.
+  eventCount: z.int().min(0).max(2_147_483_647),
   sha256: z.string().regex(/^[a-f0-9]{64}$/u),
 });
 export type EvidenceBatch = z.infer<typeof batchSchema>;

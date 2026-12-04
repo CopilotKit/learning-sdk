@@ -95,3 +95,39 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceSubmissionError, "^INVALID_BATCH$"):
             client.submit(**{**BATCH, "app_user_id": "bad\u0085user"})
         self.assertEqual(len(self.server.requests), 1)
+
+    def test_sealed_count_can_exceed_one_files_event_limit(self):
+        import json
+
+        full = {
+            **BATCH,
+            "content": json.dumps(
+                [{"id": str(n), "type": "CUSTOM"} for n in range(4096)]
+            ),
+        }
+        more = {
+            **BATCH,
+            "batch_id": "attempt:2",
+            "content": '[{"id":"late","type":"CUSTOM"}]',
+        }
+        first = dict(
+            RECEIPT,
+            revisionId="first",
+            eventCount=4096,
+            sha256=hashlib.sha256(full["content"].encode()).hexdigest(),
+        )
+        second = dict(
+            RECEIPT,
+            revisionId="second",
+            batchId="attempt:2",
+            eventCount=4097,
+            sha256=hashlib.sha256(more["content"].encode()).hexdigest(),
+        )
+        for batch, receipt, status in [
+            (full, first, 201),
+            (more, second, 201),
+            (full, first, 200),
+            (more, second, 200),
+        ]:
+            self.server.reply = json_reply(status, receipt)
+            self.assertEqual(self.client.submit(**batch), receipt)

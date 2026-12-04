@@ -155,7 +155,7 @@ class EvidenceSubmitter:
             and all(body.get(k) == v for k, v in expected.items())
             and _is_id(body.get("revisionId"))
             and type(body.get("eventCount")) is int
-            and 0 <= body["eventCount"] <= 4096
+            and 0 <= body["eventCount"] <= 2_147_483_647
         ):
             raise EvidenceSubmissionError(502, "INVALID_RECEIPT")
         return cast(

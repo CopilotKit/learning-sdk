@@ -105,3 +105,39 @@ it("uses the same scope and subject limits as Source Ingest", async () => {
   });
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+it("accepts the sealed trajectory count past one file's 4096-event limit and replays each revision", async () => {
+  const more = { ...batch, batchId: "attempt:2", content: '[{"id":"late","type":"CUSTOM"}]' };
+  const full = {
+    ...batch,
+    content: JSON.stringify(
+      Array.from({ length: 4096 }, (_, i) => ({ id: String(i), type: "CUSTOM" })),
+    ),
+  };
+  const first = {
+    ...receipt,
+    revisionId: "first",
+    eventCount: 4096,
+    sha256: createHash("sha256").update(full.content).digest("hex"),
+  };
+  const second = {
+    ...receipt,
+    revisionId: "second",
+    batchId: more.batchId,
+    eventCount: 4097,
+    sha256: createHash("sha256").update(more.content).digest("hex"),
+  };
+  const fetcher = vi.fn<typeof fetch>();
+  for (const [reply, status] of [
+    [first, 201],
+    [second, 201],
+    [first, 200],
+    [second, 200],
+  ] as const)
+    fetcher.mockResolvedValueOnce(Response.json(reply, { status }));
+  const submit = createEvidenceSubmitter({ ...config, fetch: fetcher });
+  expect(await submit(full)).toEqual(first);
+  expect(await submit(more)).toEqual(second);
+  expect(await submit(full)).toEqual(first);
+  expect(await submit(more)).toEqual(second);
+});

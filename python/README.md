@@ -68,3 +68,5 @@ print(receipt["revisionId"], receipt["eventCount"], receipt["sha256"])
 ```
 
 `submit` checks that the receipt matches the batch, source, trajectory and SHA-256 digest of the submitted UTF-8 bytes. After an uncertain reply, retry the same batch ID and bytes. Changes to a previously accepted batch raise `EvidenceSubmissionError` with status 409. A server that uses asyncio can call `await asyncio.to_thread(submitter.submit, **batch)`.
+
+`eventCount` counts all events in the sealed Trajectory revision. A file can add up to 4,096 events. A replay returns the original revision and count.
