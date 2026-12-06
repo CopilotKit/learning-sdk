@@ -4,6 +4,7 @@ import { exportAtif, ingestAtif } from "learning-sdk/atif";
 import { createTrajectoryCapture } from "learning-sdk/capture";
 import { createTrajectoryGrantIssuer } from "learning-sdk/capture/server";
 import { createEvidenceClient } from "learning-sdk/evidence/server";
+import { createLearningClient, paginate } from "learning-sdk/learning/server";
 
 const event = { type: "CUSTOM", name: "checkout.finished", timestamp: 1, value: { ok: true } };
 assert.deepEqual(parseTrajectoryEvent(event), event);
@@ -46,3 +47,15 @@ await assert.rejects(
   { status: 409, code: "IDEMPOTENCY_KEY_CONFLICT" },
 );
 assert.throws(() => parseTrajectoryEvent({}), LearningError);
+const learning = createLearningClient({
+  appApiUrl: "https://intelligence.example",
+  organizationId: "org",
+  projectId: "42",
+  apiKey: () => "example",
+  fetch: async () =>
+    Response.json({ items: [{ workflowId: "checkout", name: "Checkout" }], nextCursor: null }),
+});
+const names: string[] = [];
+for await (const workflow of paginate((page) => learning.listWorkflows(page)))
+  names.push(workflow.workflowId);
+assert.deepEqual(names, ["checkout"]);
