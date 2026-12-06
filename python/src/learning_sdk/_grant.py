@@ -72,7 +72,7 @@ class TrajectoryGrantIssuer:
         self,
         *,
         trajectory_id: str,
-        app_user_id: str,
+        end_user_id: str,
         app_user_name: str | None = None,
         learning_container_ids: Sequence[str] | None = None,
     ) -> TrajectoryGrant:
@@ -80,13 +80,13 @@ class TrajectoryGrantIssuer:
         if not (
             isinstance(trajectory_id, str)
             and trajectory_id
-            and isinstance(app_user_id, str)
-            and app_user_id.strip()
+            and isinstance(end_user_id, str)
+            and end_user_id.strip()
         ):
             raise LearningError("VALIDATION_ERROR", status=400)
         payload: dict[str, Any] = {
             "trajectoryId": trajectory_id,
-            "appUserId": app_user_id,
+            "endUserId": end_user_id,
         }
         if app_user_name is not None:
             payload["appUserName"] = app_user_name
