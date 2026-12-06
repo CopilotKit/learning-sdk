@@ -1,0 +1,431 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Literal, TypedDict, cast
+
+from ._errors import LearningError
+from ._http import Credential, Transport, segment
+from ._page import Page, invalid_response, parse_page
+from ._project import MIB, Project
+
+
+class EvidenceLocator(TypedDict):
+    sourceId: str
+    trajectoryId: str
+    revisionId: str
+
+
+class Workflow(TypedDict):
+    workflowId: str
+    version: int
+    acceptance: Literal["accepted", "suggested", "merged"]
+    mergedInto: str | None
+    origin: Literal["description", "recording", "discovered"]
+    name: str
+    description: str
+    outcome: str
+    conditions: list[str]
+    humanDecisions: list[str]
+    source: EvidenceLocator | None  # The evidence revision the Workflow was found in.
+
+
+class WorkflowAcceptance(TypedDict):
+    acceptance: Literal["accepted", "suggested", "merged"]
+    mergedInto: str | None
+    version: int
+
+
+class WorkflowOccurrence(EvidenceLocator):
+    workflowId: str
+    matchedWorkflowId: str
+    assessmentId: str
+    occurrenceId: str
+    graphRevision: int
+    sourceEventIds: list[str]
+    observedAt: str
+    completion: Literal["completed", "incomplete", "unknown"]
+    correction: Literal["corrected", "uncorrected", "unknown"]
+    included: bool
+    reviewVersion: int
+
+
+class WorkflowCitation(EvidenceLocator):
+    kind: Literal["representative", "contrary"]
+    eventId: str
+    matchedWorkflowId: str
+
+
+class WorkflowEvidence(Page):
+    """``items`` are the citations (``citations`` on the wire)."""
+
+    source: EvidenceLocator | None
+
+
+class Insight(EvidenceLocator):
+    insightId: str
+    kind: Literal["procedure", "capability", "instrumentation"]
+    finding: str
+    sourceEventIds: list[str]
+    assessorVersion: str
+    graphRevision: int
+
+
+class WorkflowMetrics(TypedDict):
+    """Counts over a time window. A rate is None while ``total`` is 0."""
+
+    total: int
+    completionKnown: int
+    completed: int
+    completionUnknown: int
+    correctionKnown: int
+    corrected: int
+    correctionUnknown: int
+    completionRate: float | None
+    correctionRate: float | None
+
+
+class SkillDraft(TypedDict):
+    workflowId: str
+    version: int
+    files: dict[str, str]
+    filesDigest: str | None  # None while the draft has no files.
+
+
+class SkillCheckpoint(TypedDict):
+    workflowId: str
+    version: int
+    files: dict[str, str]
+    filesDigest: str
+    reviewerId: str
+
+
+class GraphEntry(EvidenceLocator, total=False):
+    """One graph entry. ``kind`` is action, edge, gap, state or occurrence-correction, and
+    the fields that follow depend on it. Read the fields you need with ``.get``."""
+
+    shard: int
+    sourceEventIds: list[str]
+    kind: str
+    assertionId: str
+    writerId: str
+    target: str
+    supersedes: str
+    citations: list[dict[str, str]]
+    localEventIds: list[str]
+
+
+class ProjectGraphPage(Page):
+    """``items`` are the entries (``entries`` on the wire)."""
+
+    revision: int
+
+
+class TrajectorySummary(TypedDict):
+    trajectoryId: str
+    projectId: str
+    endUserId: str
+    endUserName: str | None
+    createdAt: str
+    firstEventAt: str | None
+    lastEventAt: str | None
+    closure: dict[str, Any] | None
+    eventCount: int
+    droppedCount: int
+    rejectedCount: int
+
+
+class TrajectoryRecord(TypedDict):
+    eventId: str
+    trajectoryId: str
+    position: str
+    persistedAt: str
+    event: dict[str, Any]
+
+
+class TrajectoryEventsPage(Page):
+    """``items`` are the records (``records`` on the wire). ``throughCursor`` pins later history
+    pages to the first page's end. ``hasMore`` is true while more remain."""
+
+    throughCursor: str | None
+    hasMore: bool
+
+
+def _timestamp(value: str | datetime | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        parsed = (
+            value
+            if isinstance(value, datetime)
+            else datetime.fromisoformat(value.replace("Z", "+00:00"))
+        )
+    except (ValueError, AttributeError):
+        raise LearningError("INVALID_REQUEST", status=400) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return (
+        parsed.astimezone(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _object(data: object, *required: str) -> dict[str, Any]:
+    if not isinstance(data, dict) or any(key not in data for key in required):
+        raise invalid_response()
+    return data
+
+
+class LearningClient:
+    """Read the Learning output for one Project: Workflows, Insights, Skills, the Project Graph
+    and Trajectories.
+
+    Every method is a GET and raises ``LearningError``. Auth follows the server's
+    per-operation rules (docs/SERVER-CONTRACT.md). There are no Recording reads. Give
+    ``api_key`` a function that returns a user, CLI or federated access token. Each call blocks
+    for up to ``timeout`` seconds. In an async framework, call it with ``asyncio.to_thread``.
+    """
+
+    def __init__(
+        self,
+        *,
+        app_api_url: str,
+        organization_id: str,
+        project_id: str,
+        api_key: Credential,
+        timeout: float = 15,
+        transport: Transport | None = None,
+    ) -> None:
+        self._project = Project(
+            app_api_url=app_api_url,
+            organization_id=organization_id,
+            project_id=project_id,
+            api_key=api_key,
+            timeout=timeout,
+            transport=transport,
+        )
+        self._root = self._project.root
+        self._learning = f"{self._root}/learning"
+
+    def _workflow(self, workflow_id: str) -> str:
+        return f"{self._learning}/workflows/{segment(workflow_id)}"
+
+    def _read(
+        self,
+        path: str,
+        query: dict[str, str | int | None] | None = None,
+        limit: int | None = None,
+    ) -> Any:
+        return self._project.read(
+            path, query, **({} if limit is None else {"limit": limit})
+        )
+
+    def list_workflows(
+        self, *, cursor: str | None = None, limit: int | None = None
+    ) -> Page:
+        """``listWorkflows``"""
+        return parse_page(
+            self._read(
+                f"{self._learning}/workflows", {"cursor": cursor, "limit": limit}
+            )
+        )
+
+    def read_workflow(self, workflow_id: str) -> Workflow:
+        """``readWorkflow``"""
+        return cast(
+            Workflow,
+            _object(
+                self._read(self._workflow(workflow_id)),
+                "workflowId",
+                "version",
+                "acceptance",
+            ),
+        )
+
+    def read_workflow_acceptance(self, workflow_id: str) -> WorkflowAcceptance:
+        """``readWorkflowAcceptance``"""
+        return cast(
+            WorkflowAcceptance,
+            _object(
+                self._read(f"{self._workflow(workflow_id)}/acceptance"),
+                "acceptance",
+                "mergedInto",
+                "version",
+            ),
+        )
+
+    def list_occurrences(
+        self, workflow_id: str, *, cursor: str | None = None, limit: int | None = None
+    ) -> Page:
+        """``listOccurrences``"""
+        return parse_page(
+            self._read(
+                f"{self._workflow(workflow_id)}/occurrences",
+                {"cursor": cursor, "limit": limit},
+            )
+        )
+
+    def read_workflow_evidence(
+        self, workflow_id: str, *, cursor: str | None = None, limit: int | None = None
+    ) -> WorkflowEvidence:
+        """``readWorkflowEvidence``: the citations behind a Workflow."""
+        data = self._read(
+            f"{self._workflow(workflow_id)}/evidence",
+            {"cursor": cursor, "limit": limit},
+        )
+        page = parse_page(data, "citations")
+        return cast(WorkflowEvidence, {"source": data.get("source"), **page})
+
+    def list_insights(
+        self, workflow_id: str, *, cursor: str | None = None, limit: int | None = None
+    ) -> Page:
+        """``listInsights``: the Insights found for a Workflow."""
+        return parse_page(
+            self._read(
+                f"{self._workflow(workflow_id)}/insights",
+                {"cursor": cursor, "limit": limit},
+            )
+        )
+
+    def read_metrics(
+        self,
+        workflow_id: str,
+        *,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
+    ) -> WorkflowMetrics:
+        """``readMetrics``: counts from ``start`` (inclusive) to ``end`` (exclusive)."""
+        return cast(
+            WorkflowMetrics,
+            _object(
+                self._read(
+                    f"{self._workflow(workflow_id)}/metrics",
+                    {"start": _timestamp(start), "end": _timestamp(end)},
+                ),
+                "total",
+                "completionRate",
+                "correctionRate",
+            ),
+        )
+
+    def read_skill_draft(self, workflow_id: str) -> SkillDraft:
+        """``readSkillDraft``: the current Skill files for a Workflow."""
+        return cast(
+            SkillDraft,
+            _object(
+                self._read(f"{self._workflow(workflow_id)}/skill", limit=16 * MIB),
+                "workflowId",
+                "version",
+                "files",
+                "filesDigest",
+            ),
+        )
+
+    def read_skill_checkpoint(
+        self, workflow_id: str, *, version: int, files_digest: str
+    ) -> SkillCheckpoint:
+        """``readSkillCheckpoint``: a reviewed version of the Skill files, pinned by digest."""
+        if type(version) is not int or version < 0:
+            raise LearningError("INVALID_REQUEST", status=400)
+        return cast(
+            SkillCheckpoint,
+            _object(
+                self._read(
+                    f"{self._workflow(workflow_id)}/checkpoints/{version}",
+                    {"filesDigest": files_digest},
+                    16 * MIB,
+                ),
+                "workflowId",
+                "version",
+                "files",
+                "filesDigest",
+                "reviewerId",
+            ),
+        )
+
+    def read_project_graph(
+        self,
+        *,
+        revision: int | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> ProjectGraphPage:
+        """``readProjectGraph``: the graph's entries, newest revision by default. For later
+        pages pass the same ``revision`` that the first page reported, with the ``cursor``."""
+        data = self._read(
+            f"{self._learning}/project-graph",
+            {"revision": revision, "cursor": cursor, "limit": limit},
+            4 * MIB,
+        )
+        page = parse_page(data, "entries")
+        if type(data.get("revision")) is not int:
+            raise invalid_response()
+        return cast(ProjectGraphPage, {"revision": data["revision"], **page})
+
+    def list_trajectories(
+        self,
+        *,
+        closed: bool = False,
+        search: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> Page:
+        """``listProjectTrajectories``. ``closed=True`` lists only sealed Trajectories."""
+        return parse_page(
+            self._read(
+                f"{self._root}/trajectories",
+                {
+                    "closed": "true" if closed else None,
+                    "search": search,
+                    "cursor": cursor,
+                    "limit": limit,
+                },
+            )
+        )
+
+    def read_trajectory(self, trajectory_id: str) -> TrajectorySummary:
+        """``getProjectTrajectory``"""
+        return cast(
+            TrajectorySummary,
+            _object(
+                self._read(f"{self._root}/trajectories/{segment(trajectory_id)}"),
+                "trajectoryId",
+                "endUserId",
+                "eventCount",
+            ),
+        )
+
+    def list_trajectory_events(
+        self,
+        trajectory_id: str,
+        *,
+        mode: Literal["history", "since"] | None = None,
+        order: Literal["asc", "desc"] | None = None,
+        through: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> TrajectoryEventsPage:
+        """``listTrajectoryEvents``. History mode reads from the start, or newest first with
+        ``order="desc"``. Pass the first page's ``throughCursor`` as ``through`` on later
+        history pages."""
+        data = self._read(
+            f"{self._root}/trajectories/{segment(trajectory_id)}/events",
+            {
+                "mode": mode,
+                "order": order,
+                "through": through,
+                "cursor": cursor,
+                "limit": limit,
+            },
+            16 * MIB,
+        )
+        page = parse_page(data, "records")
+        through_cursor = data.get("throughCursor")
+        if not (
+            through_cursor is None or isinstance(through_cursor, str)
+        ) or not isinstance(data.get("hasMore"), bool):
+            raise invalid_response()
+        return cast(
+            TrajectoryEventsPage,
+            {**page, "throughCursor": through_cursor, "hasMore": data["hasMore"]},
+        )
