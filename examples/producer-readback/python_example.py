@@ -1,6 +1,7 @@
 """Example server integration with the installed learning-sdk package."""
 
 from base64 import urlsafe_b64encode
+from datetime import datetime, timedelta, timezone
 import json
 import re
 
@@ -8,6 +9,8 @@ from learning_sdk import EvidenceSubmitter
 
 
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,79}")
+UTC_TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?Z", re.ASCII)
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 MAX_SAFE_INTEGER = (1 << 53) - 1
 
 
@@ -24,10 +27,31 @@ def is_event_id(value):
     )
 
 
+def instant_ms(value):
+    """Milliseconds of a real UTC time with seconds and a Z suffix, as Intelligence compares them."""
+    match = UTC_TIME.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    try:
+        moment = datetime(*map(int, match.groups()[:6]), tzinfo=timezone.utc)
+    except ValueError:  # For example February 30 or 24:00.
+        return None
+    fraction = (match[7] or "")[:3].ljust(3, "0")
+    return (moment - EPOCH) // timedelta(milliseconds=1) + int(fraction)
+
+
 def build_readback_batch(
     *, source_id, batch_id, trajectory_id, app_user_id, write, read,
 ):
     """Freeze the two events already recorded by your trusted application."""
+    written_at = instant_ms(write["recordedAt"])
+    read_at = instant_ms(read["recordedAt"])
+    # Intelligence never resolves a pair with another time format or a read before the write.
+    # Check both before the seal, which cannot be undone.
+    if written_at is None or read_at is None or read_at < written_at:
+        raise ValueError(
+            "Record both times in UTC ISO 8601 with a Z suffix, the read at or after the write."
+        )
     subject, revision, receipt = (
         write["result"][key] for key in ("subject", "revision", "receipt")
     )
@@ -90,8 +114,12 @@ def publish_readback(config, frozen_batch):
     """Submit the saved batch, then return the seal and its copyable locator."""
     write, read = json.loads(frozen_batch["content"])
     receipt = EvidenceSubmitter(**config).submit(**frozen_batch)
+    # Only the seal reports the Trajectory's cumulative count, so this check must follow it.
     if receipt["eventCount"] != 2:
-        raise ValueError("Expected a dedicated two-event revision.")
+        raise ValueError(
+            f"Already sealed in a revision with {receipt['eventCount']} events, not a dedicated"
+            " pair. Do not resend this proof with a new batch ID."
+        )
     locator = {
         "sourceId": receipt["sourceId"],
         "trajectoryId": receipt["trajectoryId"],
