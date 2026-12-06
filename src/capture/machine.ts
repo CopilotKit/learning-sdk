@@ -83,6 +83,13 @@ const IN_USE_WINDOW_MS = 90_000;
 // A finish during automatic recovery waits this long for the rejoin. The gateway keeps
 // the ID open for 120 s after the last socket leaves, so the rejoin still finds it.
 const RECOVERY_FINISH_MS = 30_000;
+// Automatic reconnects wait 1, 2, 4, 8, then 10 s at most. Each wait is drawn from the upper
+// half of its window, so clients that a gateway restart drops together come back spread out.
+// Seven failures in a row (at most 45 s of waiting, inside the gateway's 120 s hold) pause the
+// capture, unless a finish is waiting for the rejoin. A connection that stays joined for 30 s
+// restores the whole budget.
+const MAX_RECONNECTS = 7;
+const STABLE_CONNECTION_MS = 30_000;
 const neverAborted = new AbortController().signal;
 
 function pause(ms: number, signal: AbortSignal) {
@@ -193,13 +200,24 @@ export function captureMachine(options: CaptureOptions, open: typeof openCapture
         !context.rotated &&
         !context.finishPending &&
         context.error.code === "TRAJECTORY_CLOSED",
-      recover: ({ context }) => context.joinedBefore && context.error.retryable,
+      // A pending finish keeps reconnecting past the budget. Its own deadline ends the wait.
+      recover: ({ context }) =>
+        context.joinedBefore &&
+        context.error.retryable &&
+        (context.retry < MAX_RECONNECTS || context.finishPending),
+      exhausted: ({ context }) => context.joinedBefore && context.error.retryable,
       held: ({ context }) => context.batch !== null,
       hasQueue: ({ context }) => context.queue.events.length > 0 || context.queue.dropped > 0,
       uncertain: ({ context }) => context.uncertain,
       legacy: ({ context }) => !context.channel?.supportsFinish,
     },
-    delays: { backoff: ({ context }) => Math.min(10_000, 500 * 2 ** Math.min(context.retry, 5)) },
+    delays: {
+      backoff: ({ context }) => {
+        const window = Math.min(10_000, 500 * 2 ** Math.min(context.retry, 5));
+        return Math.round(window / 2 + (Math.random() * window) / 2);
+      },
+      stable: STABLE_CONNECTION_MS,
+    },
     actions: {
       ingest: assign(({ context, event }) => {
         if (event.type !== "INGEST") return {};
@@ -277,6 +295,14 @@ export function captureMachine(options: CaptureOptions, open: typeof openCapture
       },
       disconnected: assign({ error: () => failure("DISCONNECTED") }),
       unconfirmed: assign({ error: () => failure("PERSISTENCE_UNKNOWN") }),
+      // Automatic recovery stops. A held batch without a receipt stays unknown, and start()
+      // can still resend it under its original batch ID.
+      giveUp: assign({
+        error: ({ context }) =>
+          context.uncertain
+            ? failure("PERSISTENCE_UNKNOWN")
+            : new CaptureTransportError(context.error.code, false),
+      }),
     },
   }).createMachine({
     id: "capture",
@@ -300,7 +326,8 @@ export function captureMachine(options: CaptureOptions, open: typeof openCapture
       idle: { on: { START: "connection", FINISH: "stopped" } },
       paused: {
         on: {
-          START: "connection",
+          // A caller's start() is a new decision to reconnect, so it gets the full budget.
+          START: { target: "connection", actions: assign({ retry: 0 }) },
           INGEST: { actions: "countOffline" },
           FINISH_EXPIRED: { target: "failed", actions: "unconfirmed" },
           FINISH: [
@@ -345,6 +372,7 @@ export function captureMachine(options: CaptureOptions, open: typeof openCapture
             target: "waiting",
             actions: assign({ retry: ({ context }) => context.retry + 1 }),
           },
+          { guard: "exhausted", target: "paused", actions: "giveUp" },
           { target: "failed" },
         ],
       },
@@ -403,6 +431,9 @@ export function captureMachine(options: CaptureOptions, open: typeof openCapture
           joined: {
             type: "parallel",
             on: { EXIT: { target: "#capture.stopped", actions: "sendFinalFrames" } },
+            // Only a connection that stays up resets the backoff. An ACK alone does not, so a
+            // flapping gateway still reaches the attempt limit.
+            after: { stable: { actions: assign({ retry: 0 }) } },
             states: {
               input: {
                 initial: "accepting",
@@ -448,7 +479,6 @@ export function captureMachine(options: CaptureOptions, open: typeof openCapture
                             context.batch?.batchId === context.uncertainBatch;
                           return {
                             batch: null,
-                            retry: 0,
                             ...(resolved ? { uncertain: false, uncertainBatch: null } : {}),
                           };
                         }),

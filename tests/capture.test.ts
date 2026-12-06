@@ -628,3 +628,115 @@ it("a page kept in the back/forward cache keeps capturing the same Trajectory", 
     vi.unstubAllGlobals();
   }
 });
+
+it("spreads the first reconnect across the jitter window without changing the trajectory", async () => {
+  vi.useFakeTimers();
+  const fast = fixture("fast");
+  const slow = fixture("slow");
+  await Promise.all([fast.capture.start(), slow.capture.start()]);
+  const lost = new CaptureTransportError("CONNECTION_LOST", true);
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    at(fast.open.mock.calls, 0)[3](lost);
+    random.mockReturnValue(0.999);
+    at(slow.open.mock.calls, 0)[3](lost);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(fast.connect).toHaveBeenCalledTimes(2);
+    expect(slow.connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(slow.connect).toHaveBeenCalledTimes(2);
+    expect((await slow.capture.start()).trajectoryId).toBe("slow");
+  } finally {
+    random.mockRestore();
+    fast.capture.disconnect();
+    slow.capture.disconnect();
+  }
+});
+
+it("bounds failed reconnect attempts and retains the uncertainty of the original held batch", async () => {
+  vi.useFakeTimers();
+  const f = fixture("one-id");
+  await f.capture.start();
+  f.capture.emit("saved", {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.writes).toHaveLength(1);
+  const lost = new CaptureTransportError("CONNECTION_LOST", true);
+  f.open.mockRejectedValue(lost);
+  at(f.open.mock.calls, 0)[3](lost);
+  const settlement = f.capture.start().catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(f.connect).toHaveBeenCalledTimes(8);
+  await expect(settlement).resolves.toMatchObject({
+    code: "PERSISTENCE_UNKNOWN",
+    retryable: false,
+  });
+  expect(f.capture.trajectoryId).toBe("one-id");
+  expect(f.batches).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(f.connect).toHaveBeenCalledTimes(8);
+});
+
+it("restores its reconnect budget after a stable connection even without product events", async () => {
+  vi.useFakeTimers();
+  const f = fixture("long-capture");
+  await f.capture.start();
+  const lost = new CaptureTransportError("CONNECTION_LOST", true);
+  for (let cycle = 0; cycle < 8; cycle++) {
+    await vi.advanceTimersByTimeAsync(31_000);
+    at(f.open.mock.calls, cycle)[3](lost);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.connect).toHaveBeenCalledTimes(cycle + 2);
+    expect(f.capture.trajectoryId).toBe("long-capture");
+  }
+  f.capture.disconnect();
+});
+
+it("a flapping connection reaches the reconnect limit even when each join acknowledges a write", async () => {
+  vi.useFakeTimers();
+  const f = fixture("flapping");
+  await f.capture.start();
+  const lost = new CaptureTransportError("CONNECTION_LOST", true);
+  for (let cycle = 0; cycle < 8; cycle++) {
+    f.capture.emit("saved", { cycle });
+    await vi.advanceTimersByTimeAsync(0);
+    f.ack(cycle);
+    await vi.advanceTimersByTimeAsync(0);
+    at(f.open.mock.calls, cycle)[3](lost);
+    await vi.advanceTimersByTimeAsync(10_000);
+  }
+  expect(f.connect).toHaveBeenCalledTimes(8);
+  expect(f.capture.emit("offline", {})).toBe(false);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(f.connect).toHaveBeenCalledTimes(8);
+  // A caller's start() resumes the same trajectory with a fresh budget.
+  await expect(f.capture.start()).resolves.toEqual({
+    status: "started",
+    trajectoryId: "flapping",
+  });
+  expect(f.connect).toHaveBeenCalledTimes(9);
+  f.capture.disconnect();
+});
+
+it("a finish pending when the reconnect budget runs out keeps rejoining until its deadline", async () => {
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    const f = fixture("ending");
+    await f.capture.start();
+    const lost = new CaptureTransportError("CONNECTION_LOST", true);
+    f.open.mockRejectedValue(lost);
+    at(f.open.mock.calls, 0)[3](lost);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const ending = f.capture.finish();
+    // The shortest schedule spends its seven attempts by 22.5 s; the finish waits until 40 s.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(f.connect.mock.calls.length).toBeGreaterThan(8);
+    f.open.mockResolvedValue(f.channel);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(f.channel.finish).toHaveBeenCalledTimes(1));
+    f.sealed.resolve();
+    await expect(ending).resolves.toEqual({ status: "sealed", trajectoryId: "ending" });
+  } finally {
+    random.mockRestore();
+  }
+});
