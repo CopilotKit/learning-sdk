@@ -43,6 +43,10 @@
     "./evidence/server": {
       "types": "./dist/evidence/server.d.ts",
       "default": "./dist/evidence/server.js"
+    },
+    "./learning/server": {
+      "types": "./dist/learning/server.d.ts",
+      "default": "./dist/learning/server.js"
     }
   },
   "scripts": {

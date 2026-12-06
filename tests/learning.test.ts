@@ -1,0 +1,366 @@
+import { createServer } from "node:http";
+import { expect, it, vi } from "vitest";
+import { createLearningClient, paginate } from "../src/learning/server";
+
+const config = {
+  appApiUrl: "https://app.example",
+  organizationId: "my-org",
+  projectId: "42",
+  apiKey: "test-token",
+};
+const project = "/api/v2/organizations/my-org/projects/42";
+const learning = `${project}/learning`;
+const where = (fetcher: ReturnType<typeof vi.fn<typeof fetch>>, call = 0) => {
+  const [url, init] = fetcher.mock.calls[call] ?? [];
+  return { url: new URL(String(url)), method: init?.method, init };
+};
+const locator = { sourceId: "importer", trajectoryId: "session:1", revisionId: "revision-1" };
+const workflow = {
+  workflowId: "checkout",
+  version: 3,
+  acceptance: "accepted",
+  mergedInto: null,
+  origin: "discovered",
+  name: "Checkout",
+  description: "Buy the cart",
+  outcome: "Order placed",
+  conditions: ["cart not empty"],
+  humanDecisions: [],
+  source: locator,
+};
+
+it("lists Workflows with cursor and limit and reads one, unwrapped from any envelope", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ items: [workflow], nextCursor: "w2" }))
+    .mockResolvedValueOnce(Response.json(workflow))
+    .mockResolvedValueOnce(
+      Response.json({ acceptance: "merged", mergedInto: "checkout", version: 4 }),
+    );
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  expect(await client.listWorkflows({ cursor: "w1", limit: 1 })).toEqual({
+    items: [workflow],
+    nextCursor: "w2",
+  });
+  expect(await client.readWorkflow("checkout")).toEqual(workflow);
+  expect(await client.readWorkflowAcceptance("a/b")).toEqual({
+    acceptance: "merged",
+    mergedInto: "checkout",
+    version: 4,
+  });
+  const first = where(fetcher, 0);
+  expect(first.method).toBe("GET");
+  expect(first.url.pathname).toBe(`${learning}/workflows`);
+  expect(Object.fromEntries(first.url.searchParams)).toEqual({ cursor: "w1", limit: "1" });
+  expect(new Headers(first.init?.headers).get("authorization")).toBe("Bearer test-token");
+  expect(where(fetcher, 1).url.pathname).toBe(`${learning}/workflows/checkout`);
+  expect(where(fetcher, 2).url.pathname).toBe(`${learning}/workflows/a%2Fb/acceptance`);
+});
+
+it("reads occurrences, evidence citations and Insights as pages", async () => {
+  const occurrence = {
+    ...locator,
+    workflowId: "checkout",
+    matchedWorkflowId: "checkout",
+    assessmentId: "as-1",
+    occurrenceId: "oc-1",
+    graphRevision: 2,
+    sourceEventIds: ["e1"],
+    observedAt: "2026-01-01T00:00:00Z",
+    completion: "completed",
+    correction: "unknown",
+    included: true,
+    reviewVersion: 1,
+  };
+  const citation = {
+    ...locator,
+    kind: "representative",
+    eventId: "e1",
+    matchedWorkflowId: "checkout",
+  };
+  const insight = {
+    ...locator,
+    insightId: "in-1",
+    kind: "procedure",
+    finding: "Users retry the payment step",
+    sourceEventIds: ["e1"],
+    assessorVersion: "1",
+    graphRevision: 2,
+  };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ items: [occurrence], nextCursor: null }))
+    .mockResolvedValueOnce(
+      Response.json({ source: locator, citations: [citation], nextCursor: "c2" }),
+    )
+    .mockResolvedValueOnce(Response.json({ items: [insight], nextCursor: null }));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  expect((await client.listOccurrences("checkout")).items).toEqual([occurrence]);
+  // The wire names the page `citations`. The SDK calls it `items`, like every list.
+  expect(await client.readWorkflowEvidence("checkout", { limit: 5 })).toEqual({
+    source: locator,
+    items: [citation],
+    nextCursor: "c2",
+  });
+  expect(await client.listInsights("checkout")).toEqual({ items: [insight], nextCursor: null });
+  expect(where(fetcher, 0).url.pathname).toBe(`${learning}/workflows/checkout/occurrences`);
+  expect(where(fetcher, 1).url.pathname).toBe(`${learning}/workflows/checkout/evidence`);
+  expect(where(fetcher, 2).url.pathname).toBe(`${learning}/workflows/checkout/insights`);
+});
+
+it("reads metrics for a time window as start and end, and keeps a null rate", async () => {
+  const empty = {
+    total: 0,
+    completionKnown: 0,
+    completed: 0,
+    completionUnknown: 0,
+    correctionKnown: 0,
+    corrected: 0,
+    correctionUnknown: 0,
+    completionRate: null,
+    correctionRate: null,
+  };
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(empty));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  expect(
+    await client.readMetrics("checkout", {
+      start: new Date("2026-01-01T00:00:00Z"),
+      end: "2026-02-01T00:00:00Z",
+    }),
+  ).toEqual(empty);
+  await client.readMetrics("checkout");
+  const first = where(fetcher, 0);
+  expect(first.url.pathname).toBe(`${learning}/workflows/checkout/metrics`);
+  expect(Object.fromEntries(first.url.searchParams)).toEqual({
+    start: "2026-01-01T00:00:00.000Z",
+    end: "2026-02-01T00:00:00.000Z",
+  });
+  expect([...where(fetcher, 1).url.searchParams]).toEqual([]);
+  await expect(client.readMetrics("checkout", { start: "yesterday" })).rejects.toMatchObject({
+    code: "INVALID_REQUEST",
+  });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("reads the Skill draft and a checkpoint with its digest", async () => {
+  const digest = "a".repeat(64);
+  const draft = {
+    workflowId: "checkout",
+    version: 3,
+    files: { "SKILL.md": "# Checkout" },
+    filesDigest: digest,
+  };
+  const checkpoint = { ...draft, reviewerId: "user-1", filesDigest: digest };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(draft))
+    .mockResolvedValueOnce(Response.json({ ...draft, files: {}, filesDigest: null }))
+    .mockResolvedValueOnce(Response.json(checkpoint));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  expect(await client.readSkillDraft("checkout")).toEqual(draft);
+  expect((await client.readSkillDraft("checkout")).filesDigest).toBeNull();
+  expect(await client.readSkillCheckpoint("checkout", { version: 3, filesDigest: digest })).toEqual(
+    checkpoint,
+  );
+  expect(where(fetcher, 0).url.pathname).toBe(`${learning}/workflows/checkout/skill`);
+  const last = where(fetcher, 2);
+  expect(last.url.pathname).toBe(`${learning}/workflows/checkout/checkpoints/3`);
+  expect(last.url.searchParams.get("filesDigest")).toBe(digest);
+  await expect(
+    client.readSkillCheckpoint("checkout", { version: -1, filesDigest: digest }),
+  ).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+});
+
+it("reads Project Graph entries by revision, with `entries` returned as `items`", async () => {
+  const entry = {
+    ...locator,
+    shard: 0,
+    sourceEventIds: ["e1"],
+    kind: "action",
+    actionId: "a1",
+    action: "click buy",
+    outcome: "confirmed",
+    result: "order placed",
+  };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ revision: 7, entries: [entry], nextCursor: "g2" }))
+    .mockResolvedValueOnce(Response.json({ revision: 7, entries: [], nextCursor: null }));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  const first = await client.readProjectGraph({ limit: 1 });
+  expect(first).toEqual({ revision: 7, items: [entry], nextCursor: "g2" });
+  await client.readProjectGraph({ revision: first.revision, cursor: first.nextCursor ?? "" });
+  expect(where(fetcher, 0).url.pathname).toBe(`${learning}/project-graph`);
+  expect(Object.fromEntries(where(fetcher, 1).url.searchParams)).toEqual({
+    revision: "7",
+    cursor: "g2",
+  });
+});
+
+it("reads Trajectories and their events from the Project's trajectory routes", async () => {
+  const summary = {
+    trajectoryId: "3f2b8c1e-5d4a-4b7e-9c10-0a1b2c3d4e5f",
+    projectId: "42",
+    endUserId: "user-1",
+    endUserName: null,
+    createdAt: "2026-01-01T00:00:00Z",
+    firstEventAt: null,
+    lastEventAt: null,
+    closure: null,
+    eventCount: 0,
+    droppedCount: 0,
+    rejectedCount: 0,
+  };
+  const record = {
+    eventId: "e1",
+    trajectoryId: summary.trajectoryId,
+    position: "p1",
+    persistedAt: "2026-01-01T00:00:00Z",
+    event: { type: "CUSTOM" },
+  };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ items: [summary], nextCursor: null }))
+    .mockResolvedValueOnce(Response.json(summary))
+    .mockResolvedValueOnce(
+      Response.json({ records: [record], nextCursor: "n1", throughCursor: "t1", hasMore: true }),
+    );
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  expect((await client.listTrajectories({ closed: true, search: "user-1" })).items).toEqual([
+    summary,
+  ]);
+  expect(await client.readTrajectory(summary.trajectoryId)).toEqual(summary);
+  expect(
+    await client.listTrajectoryEvents(summary.trajectoryId, { order: "desc", limit: 1 }),
+  ).toEqual({ items: [record], nextCursor: "n1", throughCursor: "t1", hasMore: true });
+  const list = where(fetcher, 0);
+  expect(list.url.pathname).toBe(`${project}/trajectories`);
+  expect(Object.fromEntries(list.url.searchParams)).toEqual({ closed: "true", search: "user-1" });
+  expect(where(fetcher, 2).url.pathname).toBe(
+    `${project}/trajectories/${summary.trajectoryId}/events`,
+  );
+  expect(Object.fromEntries(where(fetcher, 2).url.searchParams)).toEqual({
+    order: "desc",
+    limit: "1",
+  });
+});
+
+it("refuses malformed replies and surfaces the server's code and retry flag", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: { items: [], nextCursor: null } }))
+    .mockResolvedValueOnce(Response.json({ items: [], nextCursor: undefined }))
+    .mockResolvedValueOnce(Response.json({ revision: "7", entries: [], nextCursor: null }))
+    .mockResolvedValueOnce(
+      Response.json({ code: "LEARNING_NOT_ENABLED", retryable: false }, { status: 403 }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ code: "RATE_LIMIT_EXCEEDED", retryable: true }, { status: 429 }),
+    );
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  // A `{data}` envelope is gone from the v2 contract, so it is not unwrapped.
+  await expect(client.listWorkflows()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  await expect(client.listInsights("w")).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  await expect(client.readProjectGraph()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  await expect(client.readWorkflow("w")).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 403,
+    serverCode: "LEARNING_NOT_ENABLED",
+    retryable: false,
+  });
+  await expect(client.readWorkflow("w")).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 429,
+    retryable: true,
+  });
+  await expect(client.readWorkflow("")).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+});
+
+it("exposes no Recording reads, and never requests a recordings route", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () =>
+      Response.json({ items: [], nextCursor: null, records: [], entries: [], citations: [] }),
+    );
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  expect(Object.keys(client).filter((name) => /recording/iu.test(name))).toEqual([]);
+  await client.listWorkflows();
+  await client.listTrajectories();
+  for (const [url] of fetcher.mock.calls) expect(String(url)).not.toMatch(/recording/iu);
+});
+
+it("asks a token provider on every request, for a user or federated token", async () => {
+  const tokens = ["a", "b"];
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => Response.json({ items: [], nextCursor: null }));
+  const client = createLearningClient({
+    ...config,
+    apiKey: async () => tokens.shift() ?? "",
+    fetch: fetcher,
+  });
+  await client.listWorkflows();
+  await client.listWorkflows();
+  expect(
+    fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization")),
+  ).toEqual(["Bearer a", "Bearer b"]);
+  await expect(client.listWorkflows()).rejects.toMatchObject({ code: "CREDENTIAL_UNAVAILABLE" });
+  expect(() => createLearningClient({ ...config, projectId: "proj" })).toThrow("INVALID_CONFIG");
+});
+
+it("walks every page with paginate, through an empty page and over a real HTTP server", async () => {
+  const pages: Record<string, unknown> = {
+    "": { items: [{ workflowId: "a" }], nextCursor: "c1" },
+    c1: { items: [], nextCursor: "c2" },
+    c2: { items: [{ workflowId: "b" }, { workflowId: "c" }], nextCursor: null },
+  };
+  const seen: string[] = [];
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "", "http://x");
+    seen.push(`${url.pathname}?${url.searchParams}`);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(pages[url.searchParams.get("cursor") ?? ""]));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing local port");
+  try {
+    const client = createLearningClient({
+      ...config,
+      appApiUrl: `http://127.0.0.1:${address.port}`,
+    });
+    const ids: string[] = [];
+    for await (const item of paginate((page) => client.listWorkflows(page), { limit: 2 }))
+      ids.push((item as { workflowId: string }).workflowId);
+    expect(ids).toEqual(["a", "b", "c"]);
+    expect(seen).toEqual([
+      `${learning}/workflows?limit=2`,
+      `${learning}/workflows?cursor=c1&limit=2`,
+      `${learning}/workflows?cursor=c2&limit=2`,
+    ]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("refuses a cursor that repeats, so a faulty server cannot loop the iterator", async () => {
+  const list = async () => ({ items: [1], nextCursor: "same" });
+  const seen: number[] = [];
+  await expect(
+    (async () => {
+      for await (const item of paginate(list)) seen.push(item);
+    })(),
+  ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  expect(seen).toEqual([1, 1]);
+});
+
+it("passes the caller's limit and signal on every page of paginate", async () => {
+  const signal = new AbortController().signal;
+  const list = vi
+    .fn<(page: { cursor?: string; limit?: number; signal?: AbortSignal }) => Promise<never>>()
+    .mockResolvedValueOnce({ items: [], nextCursor: "n" } as never)
+    .mockResolvedValueOnce({ items: [], nextCursor: null } as never);
+  for await (const _ of paginate(list, { limit: 3, signal })) void _;
+  expect(list.mock.calls).toEqual([[{ limit: 3, signal }], [{ limit: 3, signal, cursor: "n" }]]);
+});

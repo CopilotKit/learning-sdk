@@ -19,6 +19,7 @@ test("built package resolves every advertised entry point", async () => {
     ["/capture/server", "createTrajectoryGrantIssuer"],
     ["/atif", "ingestAtif"],
     ["/evidence/server", "createEvidenceClient"],
+    ["/learning/server", "createLearningClient"],
   ]) {
     assert.equal(typeof (await import(`learning-sdk${path}`))[method], "function", path);
   }
