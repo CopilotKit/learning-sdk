@@ -1,17 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from typing import Any, Generic, TypedDict, TypeVar, cast
+from typing import Any, TypedDict, cast
 
 from ._errors import LearningError
 
-T = TypeVar("T")
 
-
-class Page(TypedDict, Generic[T]):
+class Page(TypedDict):
     """One page of a cursor-paged list."""
 
-    items: list[T]
+    items: list[Any]
     # Pass as cursor for the next page. None at the end. An empty page is not the end.
     nextCursor: str | None
 
@@ -20,7 +18,7 @@ def invalid_response() -> LearningError:
     return LearningError("INVALID_RESPONSE", status=502)
 
 
-def parse_page(data: object, key: str = "items") -> Page[Any]:
+def parse_page(data: object, key: str = "items") -> Page:
     """Read ``{key: [...], nextCursor}``, with ``items`` as the usual key. Anything else is refused."""
     if (
         not isinstance(data, dict)
@@ -28,10 +26,10 @@ def parse_page(data: object, key: str = "items") -> Page[Any]:
         or not (data.get("nextCursor") is None or isinstance(data["nextCursor"], str))
     ):
         raise invalid_response()
-    return cast("Page[Any]", {"items": data[key], "nextCursor": data["nextCursor"]})
+    return cast(Page, {"items": data[key], "nextCursor": data["nextCursor"]})
 
 
-def paginate(list_page: Callable[..., Page[T]], /, **options: Any) -> Iterator[T]:
+def paginate(list_page: Callable[..., Page], /, **options: Any) -> Iterator[Any]:
     """Yield every item of a list, following ``nextCursor`` until it is None.
 
     Pass any list method and its options, for example

@@ -8,8 +8,9 @@ from collections.abc import Sequence
 from typing import Any, Literal, TypedDict, cast
 
 from ._errors import LearningError
-from ._http import Api, Credential, Transport, refusal, segment
+from ._http import Credential, Transport, refusal, segment
 from ._page import Page, invalid_response, parse_page
+from ._project import Project
 
 EvidenceFormat = Literal["ag-ui", "atif", "claude-code", "codex", "otlp"]
 SourceAccess = Literal["granted", "revoked"]
@@ -103,18 +104,16 @@ class EvidenceClient:
         timeout: float = 15,
         transport: Transport | None = None,
     ) -> None:
-        self._api = Api(app_api_url, api_key, timeout, transport)
-        if not (
-            isinstance(organization_id, str)
-            and organization_id
-            and isinstance(project_id, str)
-            and re.fullmatch(r"[1-9][0-9]{0,9}", project_id)
-        ):
-            raise LearningError("INVALID_CONFIG", status=500)
-        self._evidence = (
-            f"/api/v2/organizations/{segment(organization_id)}"
-            f"/projects/{segment(project_id)}/learning/evidence"
+        self._project = Project(
+            app_api_url=app_api_url,
+            organization_id=organization_id,
+            project_id=project_id,
+            api_key=api_key,
+            timeout=timeout,
+            transport=transport,
         )
+        self._api = self._project.api
+        self._evidence = f"{self._project.root}/learning/evidence"
 
     def _source(self, source_id: str) -> str:
         return f"{self._evidence}/sources/{segment(source_id)}"
@@ -131,10 +130,7 @@ class EvidenceClient:
         query: dict[str, str | int | None],
         limit: int = _READ_LIMIT,
     ) -> Any:
-        reply = self._api.send("GET", path, query=query, limit=limit)
-        if not reply.ok:
-            raise refusal(reply)
-        return reply.data
+        return self._project.read(path, query, limit)
 
     def _write(
         self,

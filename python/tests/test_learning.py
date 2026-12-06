@@ -1,0 +1,355 @@
+import unittest
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler
+
+from fake_intelligence import FakeIntelligence, json_reply
+from learning_sdk import LearningClient, LearningError, paginate
+
+PROJECT = "/api/v2/organizations/org/projects/42"
+LEARNING = f"{PROJECT}/learning"
+LOCATOR = dict(sourceId="importer", trajectoryId="session:1", revisionId="revision-1")
+WORKFLOW = dict(
+    workflowId="checkout",
+    version=3,
+    acceptance="accepted",
+    mergedInto=None,
+    origin="discovered",
+    name="Checkout",
+    description="Buy the cart",
+    outcome="Order placed",
+    conditions=["cart not empty"],
+    humanDecisions=[],
+    source=LOCATOR,
+)
+
+
+class LearningReadsTest(unittest.TestCase):
+    def setUp(self):
+        self.server = FakeIntelligence(json_reply(200, {}))
+        self.addCleanup(self.server.close)
+        self.client = LearningClient(
+            app_api_url=self.server.url,
+            organization_id="org",
+            project_id="42",
+            api_key="test-token",
+        )
+
+    def paths(self):
+        return [r["path"] for r in self.server.requests]
+
+    def test_lists_and_reads_workflows(self):
+        self.server.reply = json_reply(200, {"items": [WORKFLOW], "nextCursor": "w2"})
+        page = self.client.list_workflows(cursor="w1", limit=1)
+        self.assertEqual(page, {"items": [WORKFLOW], "nextCursor": "w2"})
+        self.server.reply = json_reply(200, WORKFLOW)
+        self.assertEqual(self.client.read_workflow("checkout"), WORKFLOW)
+        self.server.reply = json_reply(
+            200, {"acceptance": "merged", "mergedInto": "checkout", "version": 4}
+        )
+        self.assertEqual(self.client.read_workflow_acceptance("a/b")["version"], 4)
+        self.assertEqual(
+            self.paths(),
+            [
+                f"{LEARNING}/workflows?cursor=w1&limit=1",
+                f"{LEARNING}/workflows/checkout",
+                f"{LEARNING}/workflows/a%2Fb/acceptance",
+            ],
+        )
+        first = self.server.requests[0]
+        self.assertEqual(first["method"], "GET")
+        self.assertEqual(first["headers"]["Authorization"], "Bearer test-token")
+
+    def test_reads_occurrences_citations_and_insights(self):
+        citation = dict(
+            LOCATOR, kind="representative", eventId="e1", matchedWorkflowId="checkout"
+        )
+        self.server.reply = json_reply(200, {"items": [], "nextCursor": None})
+        self.assertEqual(self.client.list_occurrences("checkout")["items"], [])
+        self.server.reply = json_reply(
+            200, {"source": LOCATOR, "citations": [citation], "nextCursor": "c2"}
+        )
+        # The wire names the page ``citations``. The SDK calls it ``items``.
+        self.assertEqual(
+            self.client.read_workflow_evidence("checkout", limit=5),
+            {"source": LOCATOR, "items": [citation], "nextCursor": "c2"},
+        )
+        self.server.reply = json_reply(200, {"items": [], "nextCursor": None})
+        self.client.list_insights("checkout")
+        self.assertEqual(
+            self.paths(),
+            [
+                f"{LEARNING}/workflows/checkout/occurrences",
+                f"{LEARNING}/workflows/checkout/evidence?limit=5",
+                f"{LEARNING}/workflows/checkout/insights",
+            ],
+        )
+
+    def test_reads_metrics_with_start_and_end(self):
+        empty = dict(
+            total=0,
+            completionKnown=0,
+            completed=0,
+            completionUnknown=0,
+            correctionKnown=0,
+            corrected=0,
+            correctionUnknown=0,
+            completionRate=None,
+            correctionRate=None,
+        )
+        self.server.reply = json_reply(200, empty)
+        got = self.client.read_metrics(
+            "checkout",
+            start=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            end="2026-02-01T00:00:00Z",
+        )
+        self.assertEqual(got, empty)
+        self.client.read_metrics("checkout")
+        self.assertEqual(
+            self.paths(),
+            [
+                f"{LEARNING}/workflows/checkout/metrics"
+                "?start=2026-01-01T00%3A00%3A00.000Z&end=2026-02-01T00%3A00%3A00.000Z",
+                f"{LEARNING}/workflows/checkout/metrics",
+            ],
+        )
+        with self.assertRaisesRegex(LearningError, "^INVALID_REQUEST$"):
+            self.client.read_metrics("checkout", start="yesterday")
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_reads_skill_draft_and_checkpoint(self):
+        digest = "a" * 64
+        draft = dict(
+            workflowId="checkout",
+            version=3,
+            files={"SKILL.md": "#"},
+            filesDigest=digest,
+        )
+        self.server.reply = json_reply(200, draft)
+        self.assertEqual(self.client.read_skill_draft("checkout"), draft)
+        self.server.reply = json_reply(200, dict(draft, reviewerId="user-1"))
+        self.assertEqual(
+            self.client.read_skill_checkpoint(
+                "checkout", version=3, files_digest=digest
+            )["reviewerId"],
+            "user-1",
+        )
+        self.assertEqual(
+            self.paths(),
+            [
+                f"{LEARNING}/workflows/checkout/skill",
+                f"{LEARNING}/workflows/checkout/checkpoints/3?filesDigest={digest}",
+            ],
+        )
+        with self.assertRaisesRegex(LearningError, "^INVALID_REQUEST$"):
+            self.client.read_skill_checkpoint("c", version=-1, files_digest=digest)
+
+    def test_reads_the_project_graph_by_revision(self):
+        entry = dict(
+            LOCATOR,
+            shard=0,
+            sourceEventIds=["e1"],
+            kind="action",
+            actionId="a1",
+            action="click",
+            outcome="confirmed",
+            result="ok",
+        )
+        self.server.reply = json_reply(
+            200, {"revision": 7, "entries": [entry], "nextCursor": "g2"}
+        )
+        first = self.client.read_project_graph(limit=1)
+        self.assertEqual(first, {"revision": 7, "items": [entry], "nextCursor": "g2"})
+        self.client.read_project_graph(revision=first["revision"], cursor="g2")
+        self.assertEqual(
+            self.paths(),
+            [
+                f"{LEARNING}/project-graph?limit=1",
+                f"{LEARNING}/project-graph?revision=7&cursor=g2",
+            ],
+        )
+
+    def test_reads_trajectories_and_their_events(self):
+        tid = "3f2b8c1e-5d4a-4b7e-9c10-0a1b2c3d4e5f"
+        summary = dict(
+            trajectoryId=tid,
+            projectId="42",
+            endUserId="user-1",
+            endUserName=None,
+            createdAt="2026-01-01T00:00:00Z",
+            firstEventAt=None,
+            lastEventAt=None,
+            closure=None,
+            eventCount=0,
+            droppedCount=0,
+            rejectedCount=0,
+        )
+        record = dict(
+            eventId="e1",
+            trajectoryId=tid,
+            position="p1",
+            persistedAt="2026-01-01T00:00:00Z",
+            event={"type": "CUSTOM"},
+        )
+        self.server.reply = json_reply(200, {"items": [summary], "nextCursor": None})
+        self.assertEqual(
+            self.client.list_trajectories(closed=True, search="user-1")["items"],
+            [summary],
+        )
+        self.server.reply = json_reply(200, summary)
+        self.assertEqual(self.client.read_trajectory(tid), summary)
+        self.server.reply = json_reply(
+            200,
+            {
+                "records": [record],
+                "nextCursor": "n1",
+                "throughCursor": "t1",
+                "hasMore": True,
+            },
+        )
+        self.assertEqual(
+            self.client.list_trajectory_events(tid, order="desc", limit=1),
+            {
+                "items": [record],
+                "nextCursor": "n1",
+                "throughCursor": "t1",
+                "hasMore": True,
+            },
+        )
+        self.assertEqual(
+            self.paths(),
+            [
+                f"{PROJECT}/trajectories?closed=true&search=user-1",
+                f"{PROJECT}/trajectories/{tid}",
+                f"{PROJECT}/trajectories/{tid}/events?order=desc&limit=1",
+            ],
+        )
+
+    def test_refuses_malformed_replies_and_reports_the_servers_code(self):
+        # A ``{data}`` envelope is gone from the v2 contract, so it is not unwrapped.
+        self.server.reply = json_reply(200, {"data": {"items": [], "nextCursor": None}})
+        with self.assertRaisesRegex(LearningError, "^INVALID_RESPONSE$"):
+            self.client.list_workflows()
+        self.server.reply = json_reply(
+            200, {"revision": "7", "entries": [], "nextCursor": None}
+        )
+        with self.assertRaisesRegex(LearningError, "^INVALID_RESPONSE$"):
+            self.client.read_project_graph()
+        self.server.reply = json_reply(
+            403, {"code": "LEARNING_NOT_ENABLED", "retryable": False}
+        )
+        with self.assertRaises(LearningError) as caught:
+            self.client.read_workflow("w")
+        error = caught.exception
+        self.assertEqual(
+            (error.code, error.status, error.server_code, error.retryable),
+            ("REQUEST_REFUSED", 403, "LEARNING_NOT_ENABLED", False),
+        )
+        self.server.reply = json_reply(
+            429, {"code": "RATE_LIMIT_EXCEEDED", "retryable": True}
+        )
+        with self.assertRaises(LearningError) as limited:
+            self.client.read_workflow("w")
+        self.assertTrue(limited.exception.retryable)
+        with self.assertRaisesRegex(LearningError, "^INVALID_REQUEST$"):
+            self.client.read_workflow("")
+
+    def test_has_no_recording_reads(self):
+        self.assertEqual(
+            [name for name in dir(self.client) if "recording" in name.lower()], []
+        )
+        self.server.reply = json_reply(200, {"items": [], "nextCursor": None})
+        self.client.list_workflows()
+        self.client.list_trajectories()
+        self.assertFalse(any("recording" in p for p in self.paths()))
+
+    def test_asks_a_token_provider_on_every_request(self):
+        tokens = iter(["a", "b"])
+        self.server.reply = json_reply(200, {"items": [], "nextCursor": None})
+        client = LearningClient(
+            app_api_url=self.server.url,
+            organization_id="org",
+            project_id="42",
+            api_key=lambda: next(tokens),
+        )
+        client.list_workflows()
+        client.list_workflows()
+        self.assertEqual(
+            [r["headers"]["Authorization"] for r in self.server.requests],
+            ["Bearer a", "Bearer b"],
+        )
+        with self.assertRaises(LearningError) as caught:
+            client.list_workflows()
+        self.assertEqual(caught.exception.code, "CREDENTIAL_UNAVAILABLE")
+        with self.assertRaisesRegex(LearningError, "^INVALID_CONFIG$"):
+            LearningClient(
+                app_api_url=self.server.url,
+                organization_id="org",
+                project_id="proj",
+                api_key="k",
+            )
+
+
+class PaginateTest(unittest.TestCase):
+    def test_walks_every_page_through_an_empty_one_over_http(self):
+        pages = {
+            None: {"items": [{"workflowId": "a"}], "nextCursor": "c1"},
+            "c1": {"items": [], "nextCursor": "c2"},
+            "c2": {
+                "items": [{"workflowId": "b"}, {"workflowId": "c"}],
+                "nextCursor": None,
+            },
+        }
+
+        def reply(handler: BaseHTTPRequestHandler) -> None:
+            cursor = None
+            if "cursor=" in handler.path:
+                cursor = handler.path.split("cursor=")[1].split("&")[0]
+            json_reply(200, pages[cursor])(handler)
+
+        server = FakeIntelligence(reply)
+        self.addCleanup(server.close)
+        client = LearningClient(
+            app_api_url=server.url,
+            organization_id="org",
+            project_id="42",
+            api_key="k",
+        )
+        ids = [w["workflowId"] for w in paginate(client.list_workflows, limit=2)]
+        self.assertEqual(ids, ["a", "b", "c"])
+        self.assertEqual(
+            [r["path"] for r in server.requests],
+            [
+                f"{LEARNING}/workflows?limit=2",
+                f"{LEARNING}/workflows?cursor=c1&limit=2",
+                f"{LEARNING}/workflows?cursor=c2&limit=2",
+            ],
+        )
+
+    def test_refuses_a_repeated_cursor(self):
+        seen = []
+
+        def list_page(**options):
+            return {"items": [1], "nextCursor": "same"}
+
+        with self.assertRaises(LearningError) as caught:
+            for item in paginate(list_page):
+                seen.append(item)
+        self.assertEqual(caught.exception.code, "INVALID_RESPONSE")
+        self.assertEqual(seen, [1, 1])
+
+    def test_passes_the_callers_options_on_every_page(self):
+        calls = []
+        replies = iter(
+            [{"items": [], "nextCursor": "n"}, {"items": [], "nextCursor": None}]
+        )
+
+        def list_page(**options):
+            calls.append(options)
+            return next(replies)
+
+        self.assertEqual(list(paginate(list_page, limit=3)), [])
+        self.assertEqual(calls, [{"limit": 3}, {"limit": 3, "cursor": "n"}])
+
+
+if __name__ == "__main__":
+    unittest.main()
