@@ -3,6 +3,7 @@ import { LearningError } from "../errors.js";
 import { serverEndpoint } from "../server-endpoint.js";
 
 export type { Credential } from "../api.js";
+export { LearningError, type LearningErrorCode } from "../errors.js";
 
 export interface TrajectoryGrantRequest {
   /** The capture ID the browser sent. The server checks that it is a UUID. */
@@ -72,10 +73,12 @@ export function createTrajectoryGrantIssuer(config: ApiConfig & { gatewayUrl: st
       })
       .catch((error: unknown) => {
         // The host returns this status and code to its own browser.
-        if (error instanceof LearningError && error.code === "ABORTED") throw error;
-        throw error instanceof LearningError && error.code === "CREDENTIAL_UNAVAILABLE"
-          ? error
-          : new LearningError("CONNECTION_FAILED", { status: 503, retryable: true });
+        if (error instanceof LearningError) {
+          if (error.code === "ABORTED" || error.code === "CREDENTIAL_UNAVAILABLE") throw error;
+          if (error.code === "INVALID_RESPONSE" || error.code === "RESPONSE_TOO_LARGE")
+            throw new LearningError("INVALID_GRANT", { status: 502 });
+        }
+        throw new LearningError("CONNECTION_FAILED", { status: 503, retryable: true });
       });
     if (!reply.ok) throw upstreamError(reply.status, refusal(reply).serverCode);
     const body = reply.data as { trajectoryId?: unknown; joinToken?: unknown } | undefined;

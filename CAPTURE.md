@@ -20,12 +20,19 @@ export async function startApprovalCapture(run: { threadId: string; runId: strin
 
 `emit` creates a `CUSTOM` event named `thread.linked` with both IDs in `value`. It returns `true` when the browser queues the event. Emit each additional run’s pair if the screen uses several runs. The server checks that the Thread belongs to the same Project and app user and shares an active Learning container with the capture. When a client sends only the Thread ID, the server can include eligible linked runs created between the first and last product events.
 
-Record confirmed product actions on the returned `capture`. When the interaction ends, await `capture.finish()` and keep its `trajectoryId`. A `sealed` result acknowledges that the gateway accepted the finish. A legacy gateway can return `stopped`. [Capture setup and finish behavior](README.md#capture-one-interaction)
+Record confirmed product actions on the returned `capture`. When the interaction ends, await `capture.finish()` and keep its `trajectoryId`. A `sealed` result acknowledges that the gateway accepted the finish. If the gateway reports `TRAJECTORY_CLOSED`, the capture ends with that error and keeps its ID: start a new capture for the next interaction. [Capture setup and finish behavior](README.md#capture-one-interaction)
 
-Intelligence subsequently projects the closure and freezes the authorized evidence. Your host can confirm a durable revision with an authorized Project read.
+Intelligence subsequently projects the closure and freezes the authorized evidence. Your host can confirm a durable revision with the evidence client and an authorized Project key. Keep the Project credential on your server.
 
-```http
-GET /api/v2/organizations/{org}/projects/{project}/learning-evidence/revisions?trajectoryId={trajectoryId}
+```ts
+import type { EvidenceClient } from "learning-sdk/evidence/server";
+
+export async function findRevision(evidence: EvidenceClient, trajectoryId: string) {
+  const { items } = await evidence.listRevisions({ trajectoryId });
+  // The capture's source is `live:<trajectoryId>`. An empty result means this reader has no
+  // visible revision yet.
+  return items.find((item) => item.sourceId === `live:${trajectoryId}`)?.revisionId;
+}
 ```
 
-Look in `items` for the matching `trajectoryId` and `sourceId` (`live:<trajectoryId>`). Keep the returned `revisionId`. An empty result means this reader has no visible revision yet. Keep the Project credential on your server.
+Keep the returned `revisionId`. To read the sealed events, pass it to `evidence.readEvents`.

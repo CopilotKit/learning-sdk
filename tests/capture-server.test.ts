@@ -108,3 +108,11 @@ it("abandons a request after the configured timeout and reports a retryable fail
     retryable: true,
   });
 });
+
+it("refuses an oversized grant body as an invalid grant", async () => {
+  const issue = createTrajectoryGrantIssuer({
+    ...config,
+    fetch: async () => Response.json({ trajectoryId: id, joinToken: "x".repeat(9000) }),
+  });
+  await expect(issue(source)).rejects.toMatchObject({ status: 502, code: "INVALID_GRANT" });
+});

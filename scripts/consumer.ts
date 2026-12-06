@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { parseTrajectoryEvent } from "learning-sdk";
+import { LearningError, parseTrajectoryEvent } from "learning-sdk";
 import { exportAtif, ingestAtif } from "learning-sdk/atif";
 import { createTrajectoryCapture } from "learning-sdk/capture";
 import { createTrajectoryGrantIssuer } from "learning-sdk/capture/server";
-import { createEvidenceSubmitter } from "learning-sdk/evidence/server";
+import { createEvidenceClient } from "learning-sdk/evidence/server";
 
 const event = { type: "CUSTOM", name: "checkout.finished", timestamp: 1, value: { ok: true } };
 assert.deepEqual(parseTrajectoryEvent(event), event);
@@ -27,7 +27,7 @@ assert.equal(
   (await issue({ trajectoryId: id, appUserId: "verified" })).realtime.topic,
   `trajectory:${id}`,
 );
-const submit = createEvidenceSubmitter({
+const evidence = createEvidenceClient({
   appApiUrl: "https://intelligence.example",
   organizationId: "org",
   projectId: "42",
@@ -35,9 +35,9 @@ const submit = createEvidenceSubmitter({
   fetch: async () => Response.json({ code: "IDEMPOTENCY_KEY_CONFLICT" }, { status: 409 }),
 });
 await assert.rejects(
-  submit({
+  evidence.submit({
     sourceId: "source",
-    appUserId: "user",
+    endUserId: "user",
     trajectoryId: id,
     batchId: "fixture",
     content: JSON.stringify([event]),
@@ -45,3 +45,4 @@ await assert.rejects(
   }),
   { status: 409, code: "IDEMPOTENCY_KEY_CONFLICT" },
 );
+assert.throws(() => parseTrajectoryEvent({}), LearningError);

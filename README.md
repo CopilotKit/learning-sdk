@@ -1,13 +1,15 @@
 # Learning SDK
 
-Record product events in the browser, submit evidence from your application server, and exchange ATIF trajectories. JavaScript and TypeScript use the npm package `learning-sdk`. The [Python SDK](python/README.md) provides the event validator, capture grant issuer and evidence submitter for Python 3.10 and later.
+Record product events in the browser, submit and read evidence from your application server, honor deletion requests, and exchange ATIF trajectories. JavaScript and TypeScript use the npm package `learning-sdk`. The [Python SDK](python/README.md) covers the server side: capture grants, evidence submit and read, source access, consent and erasure.
+
+Every failure is one `LearningError` with a typed `code`. See [Error codes](docs/ERROR-CODES.md).
 
 ## Capture one interaction
 
 1. Mount an authenticated `POST /api/learning/trajectory/:trajectoryId/connect` route on your application server. Create the issuer once. The handler supplies the user from the verified application session and the trajectory ID from the route.
 
 ```ts
-import { createTrajectoryGrantIssuer, TrajectoryGrantError } from "learning-sdk/capture/server";
+import { createTrajectoryGrantIssuer, LearningError } from "learning-sdk/capture/server";
 
 const issue = createTrajectoryGrantIssuer({
   appApiUrl: config.intelligenceUrl,
@@ -21,8 +23,8 @@ async function connect(trajectoryId: string, session: { userId: string } | null)
     const grant = await issue({ trajectoryId, appUserId: session.userId });
     return Response.json(grant, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    if (!(error instanceof TrajectoryGrantError)) throw error;
-    return Response.json({ code: error.code }, { status: error.status });
+    if (!(error instanceof LearningError)) throw error;
+    return Response.json({ code: error.code }, { status: error.status ?? 500 });
   }
 }
 ```
@@ -37,18 +39,24 @@ await capture.start();
 // After the product confirms the save:
 capture.emit("reservation.changed", { change: "seat" });
 const result = await capture.finish();
-console.log(result.trajectoryId, result.status);
+console.log(result.trajectoryId, result.status); // status is "sealed"
 ```
 
-`sealed` means the gateway acknowledged finish. A legacy gateway without finish support reports `stopped`. A lost acknowledgement can leave persistence uncertain. The SDK tracks known drops and retries an unacknowledged batch with its original ID after reconnect. A page that closes before acknowledgement relies on the gateway reconnect timeout. To attach an existing collector, call `createEventSink()` on each `onJoined` notification and flush the collector before `finish()`.
+`finish()` is the one way to end a capture. It stops accepting events, sends what is queued and resolves when the gateway acknowledges the seal. Calling it again returns the same result. A page that closes before the acknowledgement relies on the gateway reconnect timeout: the SDK hands the queued events and the finish to the open socket on `pagehide`, without waiting for replies. The capture needs a gateway that supports finish (Intelligence v0.17.1 or later).
 
-After a dropped connection, the SDK reconnects to the same Trajectory by itself. The waits between attempts grow to 1, 2, 4, 8 and then at most 10 seconds, and each wait is randomized within the upper half of that range. After seven failed attempts in a row, the capture pauses. `emit()` then returns `false`. A waiting `start()` rejects with `PERSISTENCE_UNKNOWN` if a sent batch has no acknowledgement, or with the last connection error otherwise. Call `start()` to resume the same Trajectory with a new set of attempts. The SDK resends an unacknowledged batch with its original ID. A connection that stays up for 30 seconds resets the attempt count. A pending `finish()` keeps reconnecting until its 30-second wait for the rejoin ends.
+A lost acknowledgement can leave persistence uncertain. The SDK tracks known drops and resends an unacknowledged batch under its original batch ID after a reconnect. If it cannot confirm a sent batch, `finish()` rejects with `PERSISTENCE_UNKNOWN` instead of sealing.
+
+`emit()` returns `true` when the browser queued the event and `false` when the capture is not accepting events. An object value that has its own `seq` key throws `INVALID_EVENT`, because the SDK owns that key. A value that is not an object is sent as `{ data: value }`. To attach an existing collector, call `createEventSink()` on each `onJoined` notification and flush the collector before `finish()`. A collector's own `seq` is replaced.
+
+After a dropped connection, the SDK reconnects to the same Trajectory by itself. The waits between attempts grow to 1, 2, 4, 8 and then at most 10 seconds, and each wait is randomized within the upper half of that range. After seven failed attempts in a row, the capture pauses. `emit()` then returns `false`, and a waiting `start()` rejects with `PERSISTENCE_UNKNOWN` if a sent batch has no acknowledgement, or with the last connection error otherwise. Call `start()` to resume the same Trajectory with a new set of attempts. A connection that stays up for 30 seconds resets the attempt count. A pending `finish()` keeps reconnecting for 30 seconds before it rejects with `PERSISTENCE_UNKNOWN`.
+
+The SDK never changes the Trajectory ID. When the gateway reports `TRAJECTORY_CLOSED`, the capture ends and `start()`, `emit()` and `finish()` report it. Create a new capture to record the next interaction.
 
 ## Validate or exchange evidence
 
 ```ts
-import { parseTrajectoryEvent } from "learning-sdk";
-import { exportAtif, ingestAtif } from "learning-sdk/atif";
+import { LearningError, parseTrajectoryEvent } from "learning-sdk";
+import { exportAtif, ingestAtif, parseAtifBundle } from "learning-sdk/atif";
 import { readFile, writeFile } from "node:fs/promises";
 
 const event = parseTrajectoryEvent({
@@ -56,67 +64,92 @@ const event = parseTrajectoryEvent({
 });
 const bundle = ingestAtif(await readFile("trajectory.json"));
 await writeFile("run.zip", exportAtif(bundle));
+const checked = parseAtifBundle(JSON.parse(await readFile("bundle.json", "utf8")));
 ```
 
-The parser returns a JSON snapshot. Invalid events throw `TypeError`. ATIF accepts v1.8 JSON and ZIP files with `trajectory.json` at the root. Referenced images and audio must use paths inside the archive. The codec validates selected attachments, tracks missing evidence in the receipt, and limits input and expanded selected content to 25 MiB each. Export omits `reasoning_content` and any exact copy of it in the same step's message.
+The parser returns a JSON snapshot. Invalid events throw `LearningError` with `INVALID_EVENT`, and invalid ATIF throws `INVALID_ATIF`. ATIF accepts v1.8 JSON and ZIP files with `trajectory.json` at the root. `parseAtifTrajectory` and `parseAtifBundle` validate in-memory values, and the exported types (`AtifBundle`, `AtifTrajectory`, …) are plain TypeScript. Referenced images and audio must use paths inside the archive. The codec validates selected attachments, tracks missing evidence in the receipt, and limits input and expanded selected content to 25 MiB each. Export omits `reasoning_content` and any exact copy of it in the same step's message.
 
-## Submit a file from your server
+## Submit, read and erase evidence from your server
 
-Choose a source the Project authorizes, resolve the app user from trusted context and remove sensitive data before submission. The API accepts up to 1 MiB of UTF-8 content per batch. Keep a stable batch ID and the exact content until the server confirms a receipt.
+`createEvidenceClient` covers a Project's evidence. The organization and Project IDs are required, because the REST paths name them.
 
 ```ts
-import { createEvidenceSubmitter } from "learning-sdk/evidence/server";
+import { createEvidenceClient } from "learning-sdk/evidence/server";
 
-const submit = createEvidenceSubmitter({
+const evidence = createEvidenceClient({
   appApiUrl: config.intelligenceUrl, organizationId: config.organizationId,
   projectId: config.projectId, apiKey: config.projectApiKey,
 });
-const receipt = await submit({
+```
+
+**Submit.** Choose a source the Project authorizes, resolve the end user from trusted context and remove sensitive data before submission. The API accepts up to 1 MiB of UTF-8 content per batch. Keep a stable batch ID and the exact content until the server confirms a receipt. The batch ID is also sent as the `Idempotency-Key`.
+
+```ts
+const receipt = await evidence.submit({
   sourceId: "checkout", batchId: "upload-17", trajectoryId: "session-42",
-  appUserId: verifiedSession.userId, format: "ag-ui",
+  endUserId: verifiedSession.userId, format: "ag-ui",
   content: JSON.stringify([{ type: "CUSTOM", name: "checkout.finished", value: { ok: true } }]),
 });
 console.log(receipt.revisionId, receipt.eventCount, receipt.sha256);
 ```
 
-Use `ag-ui`, `atif`, `claude-code`, `codex`, or `otlp` according to the file's contents. `atif` takes UTF-8 JSON. Use the ATIF codec separately to exchange a ZIP with attachments. `otlp` here takes a captured OTLP JSON file. For live spans, configure your OpenTelemetry exporter to send them to your installation's collector. Changing the content or metadata for an accepted batch ID raises an HTTP 409 conflict. `eventCount` is the cumulative number of events in the sealed Trajectory revision. It is at least 1. One file can add up to 4,096 events. Replaying a batch returns its original revision and count.
+Use `ag-ui`, `atif`, `claude-code`, `codex`, or `otlp` according to the file's contents. `atif` takes UTF-8 JSON. Use the ATIF codec separately to exchange a ZIP with attachments. `otlp` here takes a captured OTLP JSON file. For live spans, configure your OpenTelemetry exporter to send them to your installation's collector. Changing the content or metadata for an accepted batch ID raises `IDEMPOTENCY_KEY_CONFLICT`. `eventCount` is the cumulative number of events in the sealed Trajectory revision. It is at least 1. One file can add up to 4,096 events. Replaying a batch returns its original revision and count. The SDK checks the receipt against the batch, source, trajectory and SHA-256 digest of the submitted bytes.
+
+**Authorize a source and manage consent.** A source must be authorized before it takes evidence. A contributor's consent and an operator's access apply independently.
+
+```ts
+await evidence.setSourceAccess("checkout", { access: "granted", authority: "operator" });
+await evidence.grantConsent("checkout");    // the contributor's consent
+await evidence.withdrawConsent("checkout"); // applies to later evidence and derived reads
+```
+
+**Read and confirm.** Reads page with an opaque cursor. Pass `nextCursor` as `cursor` until it is `null`. An empty page is not the end.
+
+```ts
+const { items } = await evidence.listRevisions({ trajectoryId: "session-42" });
+const at = { sourceId: "checkout", trajectoryId: "session-42", revisionId: receipt.revisionId };
+const manifest = await evidence.readRevision(at);         // with its producing ranges
+const page = await evidence.readEvents(at, { limit: 50 }); // sealed events, { id, event }
+const one = await evidence.readEvent(at, page.items[0]?.id ?? ""); // by native event ID
+const sources = await evidence.listSources();
+const health = await evidence.readSourceHealth("checkout");
+```
+
+**Erase.** Honor a user's deletion request with the same credential that uploaded the data.
+
+```ts
+await evidence.eraseSubject(verifiedSession.userId);
+```
+
+A repeat request keeps the first erasure time. With a Project key, erasure covers what the Project's sources submitted for that end user.
+
+**Credentials.** `apiKey` is a Project key, or a function that returns the current token, so a signed-in session or a federated token can refresh: `apiKey: async () => await session.getToken()`. The function runs on every request. `timeoutMs` sets the request deadline (15 seconds by default).
 
 ### Handle errors and retries
 
-`submit` throws `EvidenceSubmissionError`. Its message is the `code`. It never contains the response body or the key. Retry only when `error.retryable` is `true`. Send the same batch ID and the exact same content: the server returns the original receipt for a replay. A new batch ID can store the file twice. Wait between attempts, and stop after a few.
+Every method throws `LearningError`. Its message is the code, plus fixed detail for a local check. It never contains the response body or the key. Retry only when `error.retryable` is `true`. Send the same batch ID and the exact same content: the server returns the original receipt for a replay. A new batch ID can store the file twice. Wait between attempts, and stop after a few. `error.serverCode` holds the server's own plain uppercase code, such as `SOURCE_REVOKED`. Each code is in the [error code list](docs/ERROR-CODES.md).
 
-| `code` | `status` | `retryable` | Meaning |
-| --- | --- | --- | --- |
-| `CONNECTION_FAILED` | 503 | yes | No reply arrived. The network failed or the server did not answer within 15 seconds. The batch may be stored. |
-| `RECEIPT_UNCONFIRMED` | 502 | yes | The server reported success, but its receipt was empty or cut off. The batch is probably stored. Retry to get the receipt. |
-| `SUBMISSION_REFUSED` | from the server | from the server | The server refused the batch. `serverCode` holds its error code, such as `SOURCE_REVOKED`, when the code is plain uppercase text. `retryable` copies the server's flag. Without a flag, only 408, 429 and 5xx replies are retryable. |
-| `IDEMPOTENCY_KEY_CONFLICT` | 409 | no | The server accepted this batch ID earlier with different content or metadata. |
-| `INVALID_RECEIPT` | 502 | no | A complete reply did not match the batch, source, trajectory or SHA-256 digest. |
-| `INVALID_BATCH` | 400 | no | The SDK refused the batch before sending it. |
-| `ABORTED` | 499 | no | Your `AbortSignal` stopped the call. `cause` holds the signal's reason. If the request was already sent, the batch may be stored. To find out, submit the same batch again later. |
+## Not yet covered
 
-`createEvidenceSubmitter` throws `INVALID_SUBMISSION_CONFIG` (500) for an unsafe URL or an invalid scope.
-
-## Upgrade from 0.0.1
-
-`learning-sdk@0.0.1` exported only `parseTrajectoryEvent` from the package root. That import still works with `import` and `require`. The capture client, grant issuer, ATIF codec and evidence submitter are new subpaths. Desktop storage and Learning engine integrations are owned by the app and Intelligence.
+Reads of Learning output (Workflows, Insights, Skills, the Project Graph and Trajectories) wait for the platform's generic API. Native Recording capture stays in Desktop.
 
 ## Module formats and Python parity
 
-The package root ships ESM and CommonJS builds. The subpaths `learning-sdk/capture`, `/capture/server`, `/atif` and `/evidence/server` ship ESM only. In a CommonJS project, load them with `import()`, or with `require()` on Node 20.19.6 or 22.12 and later, which can require ES modules.
+The package is ESM only. On Node 20.19.6 and 22.12 and later, `require()` loads it too. `learning-sdk` exports `parseTrajectoryEvent`, `LearningError` and the bounded JSON reader. The subpaths are `/capture`, `/capture/server`, `/atif` and `/evidence/server`.
 
-The Python package covers the server side only: the event validator, capture grant issuer and evidence submitter. It has no ATIF codec and no browser capture. Its evidence submitter takes a `timeout` argument but no cancel signal. The TypeScript submitter has a fixed 15-second timeout and accepts an `AbortSignal`.
+The Python package covers the server side only: the capture grant issuer and the evidence client. It has no ATIF codec, no event validator and no browser capture, and its calls block, with a `timeout` argument and no cancel signal.
 
 ## Build and test
 
-The root event validator supports both `import` and `require`. The package needs Node 20.19.6 or a later 20.x release, or Node 22.12 or later. To build the SDK and run the complete suite, also use pnpm 10.25.0, Python 3.10 or later and uv. From a clean checkout run:
+The package needs Node 20.19.6 or a later 20.x release, or Node 22.12 or later. To build the SDK and run the complete suite, also use pnpm 10.25.0, Python 3.10 or later and uv. From a clean checkout run:
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm lint
 pnpm typecheck
 pnpm test
+pnpm test:package
 bash scripts/check-packages.sh
 ```
 
-The last command builds the npm tarball, Python source distribution and wheel. It installs them in temporary consumer projects and runs the package examples.
+`pnpm test:package` also keeps the browser capture bundle under 20 KB gzipped. The last command builds the npm tarball, Python source distribution and wheel. It installs them in temporary consumer projects and runs the package examples.
