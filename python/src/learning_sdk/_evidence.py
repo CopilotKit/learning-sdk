@@ -12,10 +12,8 @@ from urllib.parse import quote
 from ._event import utf16_length
 from ._http import ResponseBodyUnavailable, Transport, endpoint, post_json
 
-EvidenceFormat = Literal[
-    "ag-ui", "atif", "claude-code", "codex", "otlp", "recording-interpretation"
-]
-_FORMATS = {"ag-ui", "atif", "claude-code", "codex", "otlp", "recording-interpretation"}
+EvidenceFormat = Literal["ag-ui", "atif", "claude-code", "codex", "otlp"]
+_FORMATS = {"ag-ui", "atif", "claude-code", "codex", "otlp"}
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _CONTENT_LIMIT = 1024 * 1024
 _SERVER_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,127}")

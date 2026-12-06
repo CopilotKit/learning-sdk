@@ -29,5 +29,3 @@ GET /api/v2/organizations/{org}/projects/{project}/learning-evidence/revisions?t
 ```
 
 Look in `items` for the matching `trajectoryId` and `sourceId` (`live:<trajectoryId>`). Keep the returned `revisionId`. An empty result means this reader has no visible revision yet. Keep the Project credential on your server.
-
-To verify a stored update from a separate read, use the [server-side producer example](examples/producer-readback/README.md).
