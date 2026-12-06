@@ -1,4 +1,7 @@
+import asyncio
 import hashlib
+import socket
+import time
 import unittest
 
 from learning_sdk import EvidenceSubmissionError, EvidenceSubmitter
@@ -131,3 +134,89 @@ class EvidenceTest(unittest.TestCase):
         ]:
             self.server.reply = json_reply(status, receipt)
             self.assertEqual(self.client.submit(**batch), receipt)
+
+
+    def test_retries_same_bytes_after_real_network_failures(self):
+        def disconnected(handler):
+            handler.connection.shutdown(socket.SHUT_RDWR)
+
+        def cutoff(handler):
+            handler.send_response(201)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", "200")
+            handler.end_headers()
+            handler.wfile.write(b'{"sourceId":')
+
+        def empty(handler):
+            handler.send_response(201)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+
+        def deadline(_handler):
+            time.sleep(0.25)
+
+        client = EvidenceSubmitter(
+            app_api_url=self.server.url,
+            organization_id="org", project_id="42", api_key="test-key",
+            timeout=0.10,
+        )
+        unavailable = {"error": {"code": "DEPENDENCY_UNAVAILABLE", "retryable": True}}
+        for fault, status, code, server_code in [
+            (disconnected, 503, "CONNECTION_FAILED", None),
+            (json_reply(503, unavailable), 503, "SUBMISSION_REFUSED", "DEPENDENCY_UNAVAILABLE"),
+            (deadline, 503, "CONNECTION_FAILED", None),
+            (cutoff, 502, "RECEIPT_UNCONFIRMED", None),
+            (empty, 502, "RECEIPT_UNCONFIRMED", None),
+        ]:
+            with self.subTest(code=code, fault=fault.__name__):
+                start = len(self.server.requests)
+                self.server.reply = fault
+                with self.assertRaises(EvidenceSubmissionError) as caught:
+                    client.submit(**BATCH)
+                self.assertEqual(str(caught.exception), code)
+                self.assertEqual(caught.exception.status, status)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(caught.exception.server_code, server_code)
+                self.assertTrue(caught.exception.retryable)
+                self.assertEqual(len(self.server.requests), start + 1)
+                self.server.reply = json_reply(200, RECEIPT)
+                self.assertEqual(client.submit(**BATCH), RECEIPT)
+                before, after = self.server.requests[start:]
+                self.assertEqual(before["body"], after["body"])
+
+    def test_adds_safe_server_metadata_and_rejects_empty_seal(self):
+        def html(handler):
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/html")
+            handler.send_header("Content-Length", "15")
+            handler.end_headers()
+            handler.wfile.write(b"<html>ok</html>")
+
+        for reply, code, server_code, retryable in [
+            (json_reply(403, {"error": {"code": "SOURCE_REVOKED", "retryable": False}}), "SUBMISSION_REFUSED", "SOURCE_REVOKED", False),
+            (json_reply(429, {"code": "invalid secret value"}), "SUBMISSION_REFUSED", None, True),
+            (json_reply(503, {"code": "LEARNING_DELIVERY_UNAVAILABLE", "retryable": False}), "SUBMISSION_REFUSED", "LEARNING_DELIVERY_UNAVAILABLE", False),
+            (json_reply(400, {"code": "VALIDATION_FAILED"}), "SUBMISSION_REFUSED", "VALIDATION_FAILED", False),
+            (json_reply(200, dict(RECEIPT, eventCount=0)), "INVALID_RECEIPT", None, False),
+            (html, "INVALID_RECEIPT", None, False),
+        ]:
+            with self.subTest(code=code, server_code=server_code):
+                self.server.reply = reply
+                with self.assertRaises(EvidenceSubmissionError) as caught:
+                    self.client.submit(**BATCH)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(caught.exception.server_code, server_code)
+                self.assertEqual(caught.exception.retryable, retryable)
+
+    def test_cancellation_passes_through_unchanged(self):
+        def cancelled(_request, _timeout):
+            raise asyncio.CancelledError
+
+        client = EvidenceSubmitter(
+            app_api_url="https://app.example",
+            organization_id="org", project_id="42", api_key="test-key",
+            transport=cancelled,
+        )
+        with self.assertRaises(asyncio.CancelledError):
+            client.submit(**BATCH)

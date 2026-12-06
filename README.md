@@ -77,7 +77,23 @@ const receipt = await submit({
 console.log(receipt.revisionId, receipt.eventCount, receipt.sha256);
 ```
 
-Use `ag-ui`, `atif`, `claude-code`, `codex`, `otlp`, or `recording-interpretation` according to the file's contents. `atif` takes UTF-8 JSON. Use the ATIF codec separately to exchange a ZIP with attachments. `otlp` here takes a captured OTLP JSON file. For live spans, configure your OpenTelemetry exporter to send them to your installation's collector. After an uncertain upload, retry the same request. Changing the content or metadata for an accepted batch ID raises an HTTP 409 conflict. `eventCount` is the cumulative number of events in the sealed Trajectory revision. One file can add up to 4,096 events. Replaying a batch returns its original revision and count.
+Use `ag-ui`, `atif`, `claude-code`, `codex`, `otlp`, or `recording-interpretation` according to the file's contents. `atif` takes UTF-8 JSON. Use the ATIF codec separately to exchange a ZIP with attachments. `otlp` here takes a captured OTLP JSON file. For live spans, configure your OpenTelemetry exporter to send them to your installation's collector. Changing the content or metadata for an accepted batch ID raises an HTTP 409 conflict. `eventCount` is the cumulative number of events in the sealed Trajectory revision. It is at least 1. One file can add up to 4,096 events. Replaying a batch returns its original revision and count.
+
+### Handle errors and retries
+
+`submit` throws `EvidenceSubmissionError`. Its message is the `code`. It never contains the response body or the key. Retry only when `error.retryable` is `true`. Send the same batch ID and the exact same content: the server returns the original receipt for a replay. A new batch ID can store the file twice. Wait between attempts, and stop after a few.
+
+| `code` | `status` | `retryable` | Meaning |
+| --- | --- | --- | --- |
+| `CONNECTION_FAILED` | 503 | yes | No reply arrived. The network failed or the server did not answer within 15 seconds. The batch may be stored. |
+| `RECEIPT_UNCONFIRMED` | 502 | yes | The server reported success, but its receipt was empty or cut off. The batch is probably stored. Retry to get the receipt. |
+| `SUBMISSION_REFUSED` | from the server | from the server | The server refused the batch. `serverCode` holds its error code, such as `SOURCE_REVOKED`, when the code is plain uppercase text. `retryable` copies the server's flag. Without a flag, only 408, 429 and 5xx replies are retryable. |
+| `IDEMPOTENCY_KEY_CONFLICT` | 409 | no | The server accepted this batch ID earlier with different content or metadata. |
+| `INVALID_RECEIPT` | 502 | no | A complete reply did not match the batch, source, trajectory or SHA-256 digest. |
+| `INVALID_BATCH` | 400 | no | The SDK refused the batch before sending it. |
+| `ABORTED` | 499 | no | Your `AbortSignal` stopped the call. `cause` holds the signal's reason. If the request was already sent, the batch may be stored. To find out, submit the same batch again later. |
+
+`createEvidenceSubmitter` throws `INVALID_SUBMISSION_CONFIG` (500) for an unsafe URL or an invalid scope.
 
 ## Migrate capture clients
 

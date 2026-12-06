@@ -64,13 +64,26 @@ def endpoint(value: str, websocket: bool) -> str:
     return f"{url.scheme}://{url.netloc.lower()}{url.path}".rstrip("/")
 
 
+class ResponseBodyUnavailable(Exception):
+    """An HTTP status arrived, but the body was empty, cut off or unreadable."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(status)
+        self.status = status
+
+
 def _read_json(response: HttpResponse) -> Any:
+    # http.client returns a short read without error when the peer closes before
+    # Content-Length, so compare against the declared length.
+    expected = getattr(response, "length", None)
+    body = response.read(_RESPONSE_LIMIT + 1)
+    if len(body) > _RESPONSE_LIMIT:
+        return None
+    if not body or (isinstance(expected, int) and len(body) < expected):
+        raise EOFError
     try:
-        body = response.read(_RESPONSE_LIMIT + 1)
-        if not body or len(body) > _RESPONSE_LIMIT:
-            return None
         return json.loads(body.decode("utf-8"), parse_constant=_refuse_constant)
-    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         return None
 
 
@@ -84,6 +97,8 @@ def post_json(
     api_key: str,
     timeout: float,
     transport: Transport | None = None,
+    *,
+    require_body: bool = False,
 ) -> tuple[int, Any]:
     """Send one request without redirects and release the bounded response body."""
     request = urllib.request.Request(
@@ -101,7 +116,12 @@ def post_json(
         status = response.status
         if status is None:
             raise OSError("No HTTP response status")
-        return status, _read_json(response)
+        try:
+            return status, _read_json(response)
+        except (EOFError, OSError, http.client.HTTPException):
+            if require_body:
+                raise ResponseBodyUnavailable(status) from None
+            return status, None
     finally:
         close = getattr(response, "close", None)
         if callable(close):
