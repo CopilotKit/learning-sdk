@@ -4,11 +4,22 @@
   "description": "Capture product evidence and exchange ATIF trajectories with CopilotKit Learning.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/CopilotKit/learning-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/CopilotKit/learning-sdk/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/CopilotKit/learning-sdk.git"
   },
+  "engines": {
+    "node": "^20.19.6 || >=22.12.0"
+  },
   "packageManager": "pnpm@10.25.0",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "files": [
     "dist"
   ],
