@@ -79,7 +79,7 @@ const receipt = await submit({
 console.log(receipt.revisionId, receipt.eventCount, receipt.sha256);
 ```
 
-Use `ag-ui`, `atif`, `claude-code`, `codex`, `otlp`, or `recording-interpretation` according to the file's contents. `atif` takes UTF-8 JSON. Use the ATIF codec separately to exchange a ZIP with attachments. `otlp` here takes a captured OTLP JSON file. For live spans, configure your OpenTelemetry exporter to send them to your installation's collector. Changing the content or metadata for an accepted batch ID raises an HTTP 409 conflict. `eventCount` is the cumulative number of events in the sealed Trajectory revision. It is at least 1. One file can add up to 4,096 events. Replaying a batch returns its original revision and count.
+Use `ag-ui`, `atif`, `claude-code`, `codex`, or `otlp` according to the file's contents. `atif` takes UTF-8 JSON. Use the ATIF codec separately to exchange a ZIP with attachments. `otlp` here takes a captured OTLP JSON file. For live spans, configure your OpenTelemetry exporter to send them to your installation's collector. Changing the content or metadata for an accepted batch ID raises an HTTP 409 conflict. `eventCount` is the cumulative number of events in the sealed Trajectory revision. It is at least 1. One file can add up to 4,096 events. Replaying a batch returns its original revision and count.
 
 ### Handle errors and retries
 
