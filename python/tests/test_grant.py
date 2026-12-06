@@ -45,7 +45,7 @@ class GrantIssuerTest(unittest.TestCase):
         )
         grant = issuer.issue(
             trajectory_id=TRAJECTORY_ID,
-            app_user_id="verified-user",
+            end_user_id="verified-user",
             app_user_name="Casey",
             learning_container_ids=["support-team"],
         )
@@ -66,7 +66,7 @@ class GrantIssuerTest(unittest.TestCase):
             request["body"],
             {
                 "trajectoryId": TRAJECTORY_ID,
-                "appUserId": "verified-user",
+                "endUserId": "verified-user",
                 "appUserName": "Casey",
                 "learningContainerIds": ["support-team"],
             },
@@ -94,7 +94,7 @@ class GrantIssuerTest(unittest.TestCase):
                     status,
                     code,
                     lambda: issuer.issue(
-                        trajectory_id=TRAJECTORY_ID, app_user_id="user"
+                        trajectory_id=TRAJECTORY_ID, end_user_id="user"
                     ),
                 )
 
@@ -107,7 +107,7 @@ class GrantIssuerTest(unittest.TestCase):
         self.assert_grant_error(
             502,
             "INVALID_GRANT",
-            lambda: issuer.issue(trajectory_id=TRAJECTORY_ID, app_user_id="u"),
+            lambda: issuer.issue(trajectory_id=TRAJECTORY_ID, end_user_id="u"),
         )
 
     def test_refuses_an_oversized_grant_body(self) -> None:
@@ -117,7 +117,7 @@ class GrantIssuerTest(unittest.TestCase):
         self.assert_grant_error(
             502,
             "INVALID_GRANT",
-            lambda: issuer.issue(trajectory_id=TRAJECTORY_ID, app_user_id="u"),
+            lambda: issuer.issue(trajectory_id=TRAJECTORY_ID, end_user_id="u"),
         )
 
     def test_refuses_a_redirect(self) -> None:
@@ -133,7 +133,7 @@ class GrantIssuerTest(unittest.TestCase):
         self.assert_grant_error(
             503,
             "CONNECTION_FAILED",
-            lambda: issuer.issue(trajectory_id=TRAJECTORY_ID, app_user_id="u"),
+            lambda: issuer.issue(trajectory_id=TRAJECTORY_ID, end_user_id="u"),
         )
         self.assertEqual(len(fake.requests), 1)
 
@@ -149,15 +149,15 @@ class GrantIssuerTest(unittest.TestCase):
         self.assert_grant_error(
             503,
             "CONNECTION_FAILED",
-            lambda: issuer.issue(trajectory_id=TRAJECTORY_ID, app_user_id="u"),
+            lambda: issuer.issue(trajectory_id=TRAJECTORY_ID, end_user_id="u"),
         )
 
     def test_refuses_a_missing_identity_before_contacting_intelligence(self) -> None:
         fake, issuer = self.serve(json_reply(200, {}))
         cases: list[dict[str, Any]] = [
-            {"trajectory_id": TRAJECTORY_ID, "app_user_id": "  "},
-            {"trajectory_id": TRAJECTORY_ID, "app_user_id": ""},
-            {"trajectory_id": "", "app_user_id": "u"},
+            {"trajectory_id": TRAJECTORY_ID, "end_user_id": "  "},
+            {"trajectory_id": TRAJECTORY_ID, "end_user_id": ""},
+            {"trajectory_id": "", "end_user_id": "u"},
         ]
         for case in cases:
             with self.subTest(case=case):
@@ -173,7 +173,7 @@ class GrantIssuerTest(unittest.TestCase):
         self.assert_grant_error(
             400,
             "VALIDATION_ERROR",
-            lambda: issuer.issue(trajectory_id="not-a-uuid", app_user_id="u"),
+            lambda: issuer.issue(trajectory_id="not-a-uuid", end_user_id="u"),
         )
 
     def test_asks_a_token_provider_on_every_request(self) -> None:
@@ -188,13 +188,13 @@ class GrantIssuerTest(unittest.TestCase):
             api_key=lambda: next(tokens),
         )
         for _ in range(2):
-            issuer.issue(trajectory_id=TRAJECTORY_ID, app_user_id="u")
+            issuer.issue(trajectory_id=TRAJECTORY_ID, end_user_id="u")
         self.assertEqual(
             [r["headers"]["Authorization"] for r in fake.requests],
             ["Bearer first", "Bearer second"],
         )
         with self.assertRaises(LearningError) as caught:
-            issuer.issue(trajectory_id=TRAJECTORY_ID, app_user_id="u")
+            issuer.issue(trajectory_id=TRAJECTORY_ID, end_user_id="u")
         self.assertEqual(caught.exception.code, "CREDENTIAL_UNAVAILABLE")
         self.assertEqual(len(fake.requests), 2)
 

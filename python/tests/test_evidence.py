@@ -43,10 +43,13 @@ class EvidenceTest(unittest.TestCase):
         first, second = self.server.requests
         self.assertEqual(
             first["path"],
-            "/api/v2/organizations/org/projects/42/learning-evidence/sources/importer/batches",
+            "/api/v2/organizations/org/projects/42/learning/evidence/sources/importer/batches",
         )
         self.assertEqual(first["body"], second["body"])
         self.assertEqual(first["body"]["content"], BATCH["content"])
+        # The batch ID is the Idempotency-Key header (submitEvidenceBatch), not a body field.
+        self.assertNotIn("batchId", first["body"])
+        self.assertEqual(first["headers"]["Idempotency-Key"], BATCH["batch_id"])
         self.assertEqual(first["headers"]["Authorization"], "Bearer test-key")
 
     def test_refuses_mismatched_receipt_and_conflicting_retry(self):
@@ -268,7 +271,7 @@ class EvidenceTest(unittest.TestCase):
 
 
 class EvidenceReadsTest(unittest.TestCase):
-    PATH = "/api/v2/organizations/org/projects/42/learning-evidence"
+    PATH = "/api/v2/organizations/org/projects/42/learning/evidence"
     LOCATOR = dict(
         source_id="importer", trajectory_id="session:1", revision_id="revision-1"
     )
@@ -320,14 +323,20 @@ class EvidenceReadsTest(unittest.TestCase):
             200,
             {
                 **self.SUMMARY,
-                "ranges": {
-                    "items": [dict(self.SUMMARY, sequence=1)],
-                    "nextCursor": "r2",
-                },
+                "ranges": [dict(self.SUMMARY, sequence=1)],
+                "nextCursor": "r2",
             },
         )
         manifest = self.client.read_revision(**self.LOCATOR)
-        self.assertEqual(manifest["ranges"]["nextCursor"], "r2")
+        # The wire names the page ``ranges`` with a top-level ``nextCursor``.
+        self.assertEqual(
+            manifest,
+            {
+                **self.SUMMARY,
+                "items": [dict(self.SUMMARY, sequence=1)],
+                "nextCursor": "r2",
+            },
+        )
         self.server.reply = json_reply(200, {"items": [event], "nextCursor": None})
         self.assertEqual(self.client.read_events(**self.LOCATOR)["items"], [event])
         self.server.reply = json_reply(200, {"offset": 0, **event})
@@ -417,8 +426,42 @@ class EvidenceReadsTest(unittest.TestCase):
             f"{self.PATH}/subjects/" + quote("user/with space@example.com", safe=""),
         )
         self.assertEqual(request["headers"]["Authorization"], "Bearer test-key")
+        # eraseEvidenceSubject requires an Idempotency-Key: random by default.
+        self.assertRegex(request["headers"]["Idempotency-Key"], r"^[0-9a-f-]{36}$")
+        self.client.erase_subject("user", idempotency_key="erase:7")
+        self.assertEqual(
+            self.server.requests[1]["headers"]["Idempotency-Key"], "erase:7"
+        )
+        for bad in ("",):
+            with self.assertRaisesRegex(LearningError, "^INVALID_REQUEST$"):
+                self.client.erase_subject(bad)
         with self.assertRaisesRegex(LearningError, "^INVALID_REQUEST$"):
-            self.client.erase_subject("")
+            self.client.erase_subject("u", idempotency_key="bad key")
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_maps_erasure_refusals(self):
+        cases = [
+            (403, {"code": "FORBIDDEN", "retryable": False}, "REQUEST_REFUSED", False),
+            (
+                409,
+                {"code": "IDEMPOTENCY_KEY_CONFLICT", "retryable": False},
+                "IDEMPOTENCY_KEY_CONFLICT",
+                False,
+            ),
+            (
+                409,
+                {"code": "IDEMPOTENCY_IN_PROGRESS", "retryable": True},
+                "REQUEST_REFUSED",
+                True,
+            ),
+        ]
+        for status, body, code, retryable in cases:
+            self.server.reply = json_reply(status, body)
+            with self.assertRaises(LearningError) as caught:
+                self.client.erase_subject("u")
+            self.assertEqual(
+                (caught.exception.code, caught.exception.retryable), (code, retryable)
+            )
 
     def test_asks_a_token_provider_on_every_request(self):
         tokens = iter(["a", "b"])

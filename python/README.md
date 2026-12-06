@@ -27,7 +27,7 @@ def connect(trajectory_id: str, user_id: str | None):
     if user_id is None:
         return {"code": "IDENTITY_REQUIRED"}, 401
     try:
-        return issuer.issue(trajectory_id=trajectory_id, app_user_id=user_id), 200
+        return issuer.issue(trajectory_id=trajectory_id, end_user_id=user_id), 200
     except LearningError as error:
         return {"code": error.code}, error.status or 500
 ```

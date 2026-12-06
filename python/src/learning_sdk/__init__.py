@@ -8,11 +8,11 @@ from ._evidence import (
     EvidenceManifest,
     EvidenceReceipt,
     EvidenceRevisionSummary,
-    Page,
     SourceAccess,
     SourceHealth,
 )
 from ._grant import Realtime, TrajectoryGrant, TrajectoryGrantIssuer
+from ._page import Page, paginate
 
 __all__ = [
     "LEARNING_ERROR_CODES",
@@ -25,6 +25,7 @@ __all__ = [
     "LearningError",
     "LearningErrorCode",
     "Page",
+    "paginate",
     "Realtime",
     "SourceAccess",
     "SourceHealth",

@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from collections.abc import Sequence
 from typing import Any, Literal, TypedDict, cast
 
 from ._errors import LearningError
 from ._http import Api, Credential, Transport, refusal, segment
+from ._page import Page, invalid_response, parse_page
 
 EvidenceFormat = Literal["ag-ui", "atif", "claude-code", "codex", "otlp"]
 SourceAccess = Literal["granted", "revoked"]
@@ -33,7 +35,7 @@ class SourceActions(TypedDict):
     enableOperator: bool
 
 
-class _SourceHealthFields(TypedDict):
+class SourceHealth(TypedDict):
     sourceId: str
     access: SourceAccess
     lastSealedAt: str | None
@@ -45,12 +47,6 @@ class _SourceHealthFields(TypedDict):
     operatorAccess: SourceAccess
     canManage: bool
     actions: SourceActions
-
-
-class SourceHealth(_SourceHealthFields, total=False):
-    otel: dict[
-        str, str
-    ]  # Collector counters, as decimal strings, on the otel:live source only.
 
 
 class EvidenceRevisionSummary(TypedDict):
@@ -71,15 +67,12 @@ class EvidenceRange(EvidenceRevisionSummary):
     sequence: int
 
 
-class Page(TypedDict):
-    items: list[Any]
-    nextCursor: (
-        str | None
-    )  # Pass as cursor for the next page. An empty page is not the end.
-
-
 class EvidenceManifest(EvidenceRevisionSummary):
-    ranges: Page
+    """A sealed revision. ``items`` is one page of its producing ranges (``ranges`` on the
+    wire) and ``nextCursor`` pages through them."""
+
+    items: list[EvidenceRange]
+    nextCursor: str | None
 
 
 class EvidenceEvent(TypedDict):
@@ -89,20 +82,6 @@ class EvidenceEvent(TypedDict):
 
 def _invalid_request() -> LearningError:
     return LearningError("INVALID_REQUEST", status=400)
-
-
-def _invalid_response() -> LearningError:
-    return LearningError("INVALID_RESPONSE", status=502)
-
-
-def _page(data: object) -> Page:
-    if (
-        not isinstance(data, dict)
-        or not isinstance(data.get("items"), list)
-        or not (data.get("nextCursor") is None or isinstance(data["nextCursor"], str))
-    ):
-        raise _invalid_response()
-    return cast(Page, {"items": data["items"], "nextCursor": data["nextCursor"]})
 
 
 class EvidenceClient:
@@ -134,7 +113,7 @@ class EvidenceClient:
             raise LearningError("INVALID_CONFIG", status=500)
         self._evidence = (
             f"/api/v2/organizations/{segment(organization_id)}"
-            f"/projects/{segment(project_id)}/learning-evidence"
+            f"/projects/{segment(project_id)}/learning/evidence"
         )
 
     def _source(self, source_id: str) -> str:
@@ -157,11 +136,17 @@ class EvidenceClient:
             raise refusal(reply)
         return reply.data
 
-    def _write(self, method: str, path: str, body: object = None) -> None:
-        # These set one fixed state, so a repeat is harmless and needs no Idempotency-Key.
+    def _write(
+        self,
+        method: str,
+        path: str,
+        body: object = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         reply = self._api.send(
             method,
             path,
+            headers=headers,
             body=None if body is None else json.dumps(body).encode("utf-8"),
             expect_body=False,
         )
@@ -196,8 +181,8 @@ class EvidenceClient:
             and content
         ):
             raise _invalid_request()
+        # The batch ID is the Idempotency-Key header, not a body field.
         batch: dict[str, object] = dict(
-            batchId=batch_id,
             trajectoryId=trajectory_id,
             endUserId=end_user_id,
             format=format,
@@ -250,7 +235,11 @@ class EvidenceClient:
         access: SourceAccess,
         authority: Literal["contributor", "operator"] | None = None,
     ) -> None:
-        """Grant or revoke access to a source. A contributor controls consent for its own data."""
+        """Grant or revoke access to a source. A contributor controls consent for its own data.
+
+        The server takes no Idempotency-Key or If-Match here by reviewed exception: the call
+        sets one fixed state, so a repeat is harmless.
+        """
         change: dict[str, str] = {"access": access}
         if authority is not None:
             change["authority"] = authority
@@ -267,14 +256,14 @@ class EvidenceClient:
     def list_sources(
         self, *, cursor: str | None = None, limit: int | None = None
     ) -> Page:
-        return _page(
+        return parse_page(
             self._read(f"{self._evidence}/sources", {"cursor": cursor, "limit": limit})
         )
 
     def read_source_health(self, source_id: str) -> SourceHealth:
         data = self._read(f"{self._source(source_id)}/health", {})
         if not isinstance(data, dict) or not isinstance(data.get("sourceId"), str):
-            raise _invalid_response()
+            raise invalid_response()
         return cast(SourceHealth, data)
 
     def list_revisions(
@@ -285,7 +274,7 @@ class EvidenceClient:
         cursor: str | None = None,
         limit: int | None = None,
     ) -> Page:
-        return _page(
+        return parse_page(
             self._read(
                 f"{self._evidence}/revisions",
                 {
@@ -312,8 +301,10 @@ class EvidenceClient:
             {"cursor": cursor, "limit": limit},
         )
         if not isinstance(data, dict) or not isinstance(data.get("revisionId"), str):
-            raise _invalid_response()
-        return cast(EvidenceManifest, {**data, "ranges": _page(data.get("ranges"))})
+            raise invalid_response()
+        # The wire names the page ``ranges``. It is ``items`` here, like every other list.
+        summary = {k: v for k, v in data.items() if k not in ("ranges", "nextCursor")}
+        return cast(EvidenceManifest, {**summary, **parse_page(data, "ranges")})
 
     def read_events(
         self,
@@ -324,7 +315,7 @@ class EvidenceClient:
         cursor: str | None = None,
         limit: int | None = None,
     ) -> Page:
-        return _page(
+        return parse_page(
             self._read(
                 f"{self._revision(source_id, trajectory_id, revision_id)}/events",
                 {"cursor": cursor, "limit": limit},
@@ -353,14 +344,27 @@ class EvidenceClient:
             or not isinstance(data.get("id"), str)
             or not isinstance(data.get("event"), dict)
         ):
-            raise _invalid_response()
+            raise invalid_response()
         return cast(EvidenceEvent, data)
 
-    def erase_subject(self, end_user_id: str) -> None:
-        """Erase an end user from Learning.
+    def erase_subject(
+        self, end_user_id: str, *, idempotency_key: str | None = None
+    ) -> None:
+        """Erase an end user from Learning (``eraseEvidenceSubject``).
 
-        With a Project key, this covers the evidence that the Project's sources submitted for
-        that user, so the credential that uploaded the data can honor the user's deletion
-        request. A repeat request keeps the first erasure time.
+        The server requires a user, service or federated credential with
+        ``learning-evidence:delete``. It does not accept a Project key today, so that call
+        fails with ``REQUEST_REFUSED`` (see docs/SERVER-CONTRACT.md).
+
+        The call carries an ``Idempotency-Key``. To retry after an uncertain failure, pass the
+        same ``idempotency_key`` again. A fresh random key is used when you pass none. A repeat
+        keeps the first erasure time.
         """
-        self._write("DELETE", f"{self._evidence}/subjects/{segment(end_user_id)}")
+        key = str(uuid.uuid4()) if idempotency_key is None else idempotency_key
+        if not (isinstance(key, str) and _BATCH_ID.fullmatch(key)):
+            raise _invalid_request()
+        self._write(
+            "DELETE",
+            f"{self._evidence}/subjects/{segment(end_user_id)}",
+            headers={"Idempotency-Key": key},
+        )
