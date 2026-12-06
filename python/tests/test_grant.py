@@ -1,63 +1,16 @@
-import json
-import threading
 import time
 import unittest
 import uuid
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any
 
-from learning_sdk import TrajectoryGrantError, TrajectoryGrantIssuer
+from fake_intelligence import FakeIntelligence, Reply, json_reply
+from learning_sdk import LearningError, TrajectoryGrantIssuer
 
 TRAJECTORY_ID = "92f19764-39bd-490a-81b9-93ef810a7012"
 API_KEY = "test-project-credential"
 GATEWAY = "wss://realtime.example/client"
-
-Reply = Callable[[BaseHTTPRequestHandler], None]
-
-
-def json_reply(status: int, body: Any) -> Reply:
-    def reply(handler: BaseHTTPRequestHandler) -> None:
-        data = json.dumps(body).encode()
-        handler.send_response(status)
-        handler.send_header("Content-Type", "application/json")
-        handler.send_header("Content-Length", str(len(data)))
-        handler.end_headers()
-        handler.wfile.write(data)
-
-    return reply
-
-
-class FakeIntelligence:
-    """A loopback HTTP server, so that the tests drive the real urllib transport."""
-
-    def __init__(self, reply: Reply) -> None:
-        self.reply = reply
-        self.requests: list[dict[str, Any]] = []
-        fake = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length", "0"))
-                fake.requests.append(
-                    {
-                        "path": self.path,
-                        "headers": dict(self.headers),
-                        "body": json.loads(self.rfile.read(length)),
-                    }
-                )
-                fake.reply(self)
-
-            def log_message(self, *args: Any) -> None:
-                pass
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
 
 
 class GrantIssuerTest(unittest.TestCase):
@@ -72,7 +25,7 @@ class GrantIssuerTest(unittest.TestCase):
     def assert_grant_error(
         self, status: int, code: str, call: Callable[[], Any]
     ) -> None:
-        with self.assertRaises(TrajectoryGrantError) as caught:
+        with self.assertRaises(LearningError) as caught:
             call()
         self.assertEqual(
             (caught.exception.status, caught.exception.code), (status, code)
@@ -85,14 +38,14 @@ class GrantIssuerTest(unittest.TestCase):
                 200,
                 {
                     "trajectoryId": TRAJECTORY_ID,
-                    "joinToken": "  single-use  ",
+                    "joinToken": "single-use",
                     "realtime": {"clientUrl": "wss://other.example"},
                 },
             )
         )
         grant = issuer.issue(
             trajectory_id=TRAJECTORY_ID,
-            app_user_id=" verified-user ",
+            app_user_id="verified-user",
             app_user_name="Casey",
             learning_container_ids=["support-team"],
         )
@@ -188,37 +141,23 @@ class GrantIssuerTest(unittest.TestCase):
         def stall(handler: BaseHTTPRequestHandler) -> None:
             time.sleep(1)
 
-        _, issuer = self.serve(stall)
-        issuer._timeout = 0.2
+        fake = FakeIntelligence(stall)
+        self.addCleanup(fake.close)
+        issuer = TrajectoryGrantIssuer(
+            app_api_url=fake.url, gateway_url=GATEWAY, api_key=API_KEY, timeout=0.2
+        )
         self.assert_grant_error(
             503,
             "CONNECTION_FAILED",
             lambda: issuer.issue(trajectory_id=TRAJECTORY_ID, app_user_id="u"),
         )
 
-    def test_refuses_invalid_identity_before_contacting_intelligence(self) -> None:
+    def test_refuses_a_missing_identity_before_contacting_intelligence(self) -> None:
         fake, issuer = self.serve(json_reply(200, {}))
         cases: list[dict[str, Any]] = [
             {"trajectory_id": TRAJECTORY_ID, "app_user_id": "  "},
-            {"trajectory_id": TRAJECTORY_ID, "app_user_id": "u" * 256},
-            {"trajectory_id": TRAJECTORY_ID + "\n", "app_user_id": "u"},
-            {"trajectory_id": "not-a-uuid", "app_user_id": "u"},
-            {"trajectory_id": TRAJECTORY_ID, "app_user_id": "u", "app_user_name": ""},
-            {
-                "trajectory_id": TRAJECTORY_ID,
-                "app_user_id": "u",
-                "learning_container_ids": "team",
-            },
-            {
-                "trajectory_id": TRAJECTORY_ID,
-                "app_user_id": "u",
-                "learning_container_ids": ["Team"],
-            },
-            {
-                "trajectory_id": TRAJECTORY_ID,
-                "app_user_id": "u",
-                "learning_container_ids": ["a"] * 101,
-            },
+            {"trajectory_id": TRAJECTORY_ID, "app_user_id": ""},
+            {"trajectory_id": "", "app_user_id": "u"},
         ]
         for case in cases:
             with self.subTest(case=case):
@@ -226,6 +165,38 @@ class GrantIssuerTest(unittest.TestCase):
                     400, "VALIDATION_ERROR", lambda: issuer.issue(**case)
                 )
         self.assertEqual(fake.requests, [])
+
+    def test_the_server_owns_field_validation(self) -> None:
+        _, issuer = self.serve(
+            json_reply(400, {"code": "VALIDATION_ERROR", "detail": API_KEY})
+        )
+        self.assert_grant_error(
+            400,
+            "VALIDATION_ERROR",
+            lambda: issuer.issue(trajectory_id="not-a-uuid", app_user_id="u"),
+        )
+
+    def test_asks_a_token_provider_on_every_request(self) -> None:
+        tokens = iter(["first", "second"])
+        fake = FakeIntelligence(
+            json_reply(200, {"trajectoryId": TRAJECTORY_ID, "joinToken": "t"})
+        )
+        self.addCleanup(fake.close)
+        issuer = TrajectoryGrantIssuer(
+            app_api_url=fake.url,
+            gateway_url=GATEWAY,
+            api_key=lambda: next(tokens),
+        )
+        for _ in range(2):
+            issuer.issue(trajectory_id=TRAJECTORY_ID, app_user_id="u")
+        self.assertEqual(
+            [r["headers"]["Authorization"] for r in fake.requests],
+            ["Bearer first", "Bearer second"],
+        )
+        with self.assertRaises(LearningError) as caught:
+            issuer.issue(trajectory_id=TRAJECTORY_ID, app_user_id="u")
+        self.assertEqual(caught.exception.code, "CREDENTIAL_UNAVAILABLE")
+        self.assertEqual(len(fake.requests), 2)
 
     def test_refuses_unsafe_configuration(self) -> None:
         configs = [
@@ -236,6 +207,7 @@ class GrantIssuerTest(unittest.TestCase):
             {"gateway_url": "ws://realtime.example/client"},
             {"gateway_url": "https://realtime.example/client"},
             {"api_key": "   "},
+            {"timeout": 0},
         ]
         base: dict[str, Any] = {
             "app_api_url": "https://app.example",
@@ -246,7 +218,7 @@ class GrantIssuerTest(unittest.TestCase):
             with self.subTest(config=config):
                 self.assert_grant_error(
                     500,
-                    "INVALID_CAPTURE_CONFIG",
+                    "INVALID_CONFIG",
                     lambda: TrajectoryGrantIssuer(**{**base, **config}),
                 )
 

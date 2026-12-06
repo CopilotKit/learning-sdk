@@ -1,22 +1,20 @@
 from __future__ import annotations
 
 import hashlib
-import http.client
 import json
 import re
-import unicodedata
 from collections.abc import Sequence
-from typing import Literal, TypedDict, cast
-from urllib.parse import quote
+from typing import Any, Literal, TypedDict, cast
 
-from ._event import utf16_length
-from ._http import ResponseBodyUnavailable, Transport, endpoint, post_json
+from ._errors import LearningError
+from ._http import Api, Credential, Transport, refusal, segment
 
 EvidenceFormat = Literal["ag-ui", "atif", "claude-code", "codex", "otlp"]
-_FORMATS = {"ag-ui", "atif", "claude-code", "codex", "otlp"}
-_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+SourceAccess = Literal["granted", "revoked"]
 _CONTENT_LIMIT = 1024 * 1024
-_SERVER_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
+_BATCH_ID = re.compile(r"[\x21-\x7e]{1,128}")
+_READ_LIMIT = 1024 * 1024
+_EVENTS_LIMIT = 16 * 1024 * 1024
 
 
 class EvidenceReceipt(TypedDict):
@@ -24,67 +22,97 @@ class EvidenceReceipt(TypedDict):
     batchId: str
     trajectoryId: str
     revisionId: str
-    eventCount: int
+    eventCount: int  # All events through this revision, across every accepted file.
     sha256: str
 
 
-class EvidenceSubmissionError(Exception):
-    """A transport or admission failure safe to log without the content or project key.
+class SourceActions(TypedDict):
+    withdrawConsent: bool
+    grantConsent: bool
+    disableOperator: bool
+    enableOperator: bool
 
-    ``retryable`` means the same batch ID and bytes may succeed later. ``server_code`` is
-    the server's own error code, when it sent a plain uppercase one.
+
+class _SourceHealthFields(TypedDict):
+    sourceId: str
+    access: SourceAccess
+    lastSealedAt: str | None
+    lastStagedAt: str | None
+    pendingBatches: int
+    knownGaps: int
+    ownership: Literal["self", "project"]
+    contributorAccess: SourceAccess
+    operatorAccess: SourceAccess
+    canManage: bool
+    actions: SourceActions
+
+
+class SourceHealth(_SourceHealthFields, total=False):
+    otel: dict[
+        str, str
+    ]  # Collector counters, as decimal strings, on the otel:live source only.
+
+
+class EvidenceRevisionSummary(TypedDict):
+    batchId: str
+    sourceId: str
+    trajectoryId: str
+    revisionId: str
+    eventCount: int
+    sha256: str
+    rangeStart: int
+    cutoff: str
+    gaps: list[str]
+    format: str
+    converterVersion: str
+
+
+class EvidenceRange(EvidenceRevisionSummary):
+    sequence: int
+
+
+class Page(TypedDict):
+    items: list[Any]
+    nextCursor: (
+        str | None
+    )  # Pass as cursor for the next page. An empty page is not the end.
+
+
+class EvidenceManifest(EvidenceRevisionSummary):
+    ranges: Page
+
+
+class EvidenceEvent(TypedDict):
+    id: str
+    event: dict[str, Any]
+
+
+def _invalid_request() -> LearningError:
+    return LearningError("INVALID_REQUEST", status=400)
+
+
+def _invalid_response() -> LearningError:
+    return LearningError("INVALID_RESPONSE", status=502)
+
+
+def _page(data: object) -> Page:
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("items"), list)
+        or not (data.get("nextCursor") is None or isinstance(data["nextCursor"], str))
+    ):
+        raise _invalid_response()
+    return cast(Page, {"items": data["items"], "nextCursor": data["nextCursor"]})
+
+
+class EvidenceClient:
+    """Submit, read and erase a Project's evidence from a trusted application server.
+
+    ``api_key`` is a Project key, or a function that returns a user or federated token. The
+    organization and Project IDs are required: the REST paths name them. Every method raises
+    ``LearningError``. Each call blocks for up to ``timeout`` seconds. In an async framework,
+    call it with ``asyncio.to_thread``.
     """
-
-    def __init__(
-        self,
-        status: int,
-        code: str,
-        *,
-        retryable: bool = False,
-        server_code: str | None = None,
-    ) -> None:
-        super().__init__(code)
-        self.status = status
-        self.code = code
-        self.retryable = retryable
-        self.server_code = server_code
-
-
-def _is_id(value: object) -> bool:
-    return isinstance(value, str) and _ID.fullmatch(value) is not None
-
-
-def _problem_metadata(value: object) -> tuple[str | None, bool | None]:
-    # A Problem carries code and retryable at the top; a REST error nests them in "error".
-    # Only an uppercase code is kept; free text never is.
-    if not isinstance(value, dict):
-        return None, None
-    code = value.get("code")
-    retryable = value.get("retryable")
-    return (
-        code if isinstance(code, str) and _SERVER_CODE.fullmatch(code) else None,
-        retryable if isinstance(retryable, bool) else None,
-    )
-
-
-def _refusal(status: int, body: object) -> EvidenceSubmissionError:
-    server_code, retryable = _problem_metadata(body)
-    if server_code is None and retryable is None and isinstance(body, dict):
-        server_code, retryable = _problem_metadata(body.get("error"))
-    conflict = status == 409 and server_code == "IDEMPOTENCY_KEY_CONFLICT"
-    if retryable is None:
-        # Without the server's flag, only a timeout, rate limit or server failure may pass later.
-        retryable = status in (408, 429) or status >= 500
-    return EvidenceSubmissionError(
-        status,
-        "IDEMPOTENCY_KEY_CONFLICT" if conflict else "SUBMISSION_REFUSED",
-        retryable=retryable and not conflict,
-        server_code=server_code,
-    )
-
-
-class EvidenceSubmitter:
-    """Submit authorized UTF-8 evidence files from a trusted application server."""
 
     def __init__(
         self,
@@ -92,28 +120,53 @@ class EvidenceSubmitter:
         app_api_url: str,
         organization_id: str,
         project_id: str,
-        api_key: str,
+        api_key: Credential,
         timeout: float = 15,
         transport: Transport | None = None,
     ) -> None:
-        try:
-            base = endpoint(app_api_url, False)
-        except ValueError:
-            raise EvidenceSubmissionError(500, "INVALID_SUBMISSION_CONFIG") from None
+        self._api = Api(app_api_url, api_key, timeout, transport)
         if not (
             isinstance(organization_id, str)
-            and 1 <= utf16_length(organization_id) <= 255
+            and organization_id
             and isinstance(project_id, str)
             and re.fullmatch(r"[1-9][0-9]{0,9}", project_id)
-            and int(project_id) <= 2147483647
-            and isinstance(api_key, str)
-            and api_key.strip()
         ):
-            raise EvidenceSubmissionError(500, "INVALID_SUBMISSION_CONFIG")
-        self._base = f"{base}/api/v2/organizations/{quote(organization_id, safe='')}/projects/{quote(project_id, safe='')}/learning-evidence/sources"
-        self._api_key = api_key
-        self._timeout = timeout
-        self._transport = transport
+            raise LearningError("INVALID_CONFIG", status=500)
+        self._evidence = (
+            f"/api/v2/organizations/{segment(organization_id)}"
+            f"/projects/{segment(project_id)}/learning-evidence"
+        )
+
+    def _source(self, source_id: str) -> str:
+        return f"{self._evidence}/sources/{segment(source_id)}"
+
+    def _revision(self, source_id: str, trajectory_id: str, revision_id: str) -> str:
+        return (
+            f"{self._source(source_id)}/trajectories/{segment(trajectory_id)}"
+            f"/revisions/{segment(revision_id)}"
+        )
+
+    def _read(
+        self,
+        path: str,
+        query: dict[str, str | int | None],
+        limit: int = _READ_LIMIT,
+    ) -> Any:
+        reply = self._api.send("GET", path, query=query, limit=limit)
+        if not reply.ok:
+            raise refusal(reply)
+        return reply.data
+
+    def _write(self, method: str, path: str, body: object = None) -> None:
+        # These set one fixed state, so a repeat is harmless and needs no Idempotency-Key.
+        reply = self._api.send(
+            method,
+            path,
+            body=None if body is None else json.dumps(body).encode("utf-8"),
+            expect_body=False,
+        )
+        if not reply.ok:
+            raise refusal(reply)
 
     def submit(
         self,
@@ -121,94 +174,193 @@ class EvidenceSubmitter:
         source_id: str,
         batch_id: str,
         trajectory_id: str,
-        app_user_id: str,
+        end_user_id: str,
         format: EvidenceFormat,
         content: str,
         gaps: Sequence[str] | None = None,
     ) -> EvidenceReceipt:
-        """Submit one redacted file.
+        """Submit one redacted file on an authorized source.
 
         When an error has ``retryable`` set, retry later with the same batch ID and bytes.
-        A new batch ID can store the file twice.
+        A new batch ID can store the file twice. The server owns every limit except the ones
+        that protect the receipt digest.
         """
-        invalid = EvidenceSubmissionError(400, "INVALID_BATCH")
         if not (
-            all(_is_id(value) for value in (source_id, batch_id, trajectory_id))
-            and isinstance(app_user_id, str)
-            and 1 <= utf16_length(app_user_id) <= 255
-            and not any(unicodedata.category(c) == "Cc" for c in app_user_id)
-            and isinstance(format, str)
-            and format in _FORMATS
+            isinstance(batch_id, str)
+            and _BATCH_ID.fullmatch(batch_id)
+            and all(
+                isinstance(value, str) and value
+                for value in (trajectory_id, end_user_id, format)
+            )
             and isinstance(content, str)
-            and 1 <= len(content) <= _CONTENT_LIMIT
+            and content
         ):
-            raise invalid
+            raise _invalid_request()
         batch: dict[str, object] = dict(
             batchId=batch_id,
             trajectoryId=trajectory_id,
-            appUserId=app_user_id,
+            endUserId=end_user_id,
             format=format,
             content=content,
         )
         if gaps is not None:
-            if (
-                isinstance(gaps, (str, bytes))
-                or not isinstance(gaps, Sequence)
-                or len(gaps) > 64
-                or not all(
-                    isinstance(g, str) and 1 <= utf16_length(g) <= 256 for g in gaps
-                )
-            ):
-                raise invalid
             batch["gaps"] = list(gaps)
         try:
-            raw = content.encode("utf-8")
+            raw = content.encode("utf-8")  # A lone surrogate cannot be encoded.
             data = json.dumps(batch, ensure_ascii=False, separators=(",", ":")).encode(
                 "utf-8"
             )
         except UnicodeError:
-            raise invalid from None
+            raise _invalid_request() from None
         if len(raw) > _CONTENT_LIMIT or len(data) > 3 * _CONTENT_LIMIT:
-            raise invalid
-        # Only these exceptions are converted. KeyboardInterrupt and asyncio.CancelledError
-        # pass through unchanged, so a cancellation never looks like a connection failure.
-        try:
-            status, body = post_json(
-                f"{self._base}/{quote(source_id, safe='')}/batches",
-                data,
-                self._api_key,
-                self._timeout,
-                self._transport,
-                require_body=True,
-            )
-        except ResponseBodyUnavailable as error:
-            if 200 <= error.status < 300:
-                # The server reported success, but its receipt was missing or cut off.
-                raise EvidenceSubmissionError(
-                    502, "RECEIPT_UNCONFIRMED", retryable=True
-                ) from None
-            raise _refusal(error.status, None) from None
-        except (OSError, http.client.HTTPException, ValueError):
-            # No reply, including the timeout: the server may or may not have stored it.
-            raise EvidenceSubmissionError(
-                503, "CONNECTION_FAILED", retryable=True
-            ) from None
-        if not 200 <= status < 300:
-            raise _refusal(status, body)
+            raise _invalid_request()
+        reply = self._api.send(
+            "POST",
+            f"{self._source(source_id)}/batches",
+            headers={"Idempotency-Key": batch_id},
+            body=data,
+            cut_off="RECEIPT_UNCONFIRMED",
+        )
+        if not reply.ok:
+            raise refusal(reply)
         expected = dict(
             sourceId=source_id,
             batchId=batch_id,
             trajectoryId=trajectory_id,
             sha256=hashlib.sha256(raw).hexdigest(),
         )
+        body = reply.data
         if not (
             isinstance(body, dict)
             and all(body.get(k) == v for k, v in expected.items())
-            and _is_id(body.get("revisionId"))
+            and isinstance(body.get("revisionId"), str)
+            and body["revisionId"]
             and type(body.get("eventCount")) is int
-            and 1 <= body["eventCount"] <= 2_147_483_647
+            and body["eventCount"] >= 1
         ):
-            raise EvidenceSubmissionError(502, "INVALID_RECEIPT")
+            raise LearningError("INVALID_RECEIPT", status=502)
         return cast(
             EvidenceReceipt, {k: body[k] for k in EvidenceReceipt.__annotations__}
         )
+
+    def set_source_access(
+        self,
+        source_id: str,
+        *,
+        access: SourceAccess,
+        authority: Literal["contributor", "operator"] | None = None,
+    ) -> None:
+        """Grant or revoke access to a source. A contributor controls consent for its own data."""
+        change: dict[str, str] = {"access": access}
+        if authority is not None:
+            change["authority"] = authority
+        self._write("PUT", self._source(source_id), change)
+
+    def grant_consent(self, source_id: str) -> None:
+        """Record the contributor's consent to use the source's evidence."""
+        self.set_source_access(source_id, access="granted", authority="contributor")
+
+    def withdraw_consent(self, source_id: str) -> None:
+        """Withdraw the contributor's consent. It applies to later evidence and derived reads."""
+        self.set_source_access(source_id, access="revoked", authority="contributor")
+
+    def list_sources(
+        self, *, cursor: str | None = None, limit: int | None = None
+    ) -> Page:
+        return _page(
+            self._read(f"{self._evidence}/sources", {"cursor": cursor, "limit": limit})
+        )
+
+    def read_source_health(self, source_id: str) -> SourceHealth:
+        data = self._read(f"{self._source(source_id)}/health", {})
+        if not isinstance(data, dict) or not isinstance(data.get("sourceId"), str):
+            raise _invalid_response()
+        return cast(SourceHealth, data)
+
+    def list_revisions(
+        self,
+        *,
+        trajectory_id: str | None = None,
+        thread_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> Page:
+        return _page(
+            self._read(
+                f"{self._evidence}/revisions",
+                {
+                    "trajectoryId": trajectory_id,
+                    "threadId": thread_id,
+                    "cursor": cursor,
+                    "limit": limit,
+                },
+            )
+        )
+
+    def read_revision(
+        self,
+        *,
+        source_id: str,
+        trajectory_id: str,
+        revision_id: str,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> EvidenceManifest:
+        """The manifest lists its producing ranges one page at a time."""
+        data = self._read(
+            self._revision(source_id, trajectory_id, revision_id),
+            {"cursor": cursor, "limit": limit},
+        )
+        if not isinstance(data, dict) or not isinstance(data.get("revisionId"), str):
+            raise _invalid_response()
+        return cast(EvidenceManifest, {**data, "ranges": _page(data.get("ranges"))})
+
+    def read_events(
+        self,
+        *,
+        source_id: str,
+        trajectory_id: str,
+        revision_id: str,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> Page:
+        return _page(
+            self._read(
+                f"{self._revision(source_id, trajectory_id, revision_id)}/events",
+                {"cursor": cursor, "limit": limit},
+                _EVENTS_LIMIT,
+            )
+        )
+
+    def read_event(
+        self,
+        *,
+        source_id: str,
+        trajectory_id: str,
+        revision_id: str,
+        event_id: str,
+    ) -> EvidenceEvent:
+        """Resolve one event by its native ID."""
+        if not isinstance(event_id, str) or not event_id:
+            raise _invalid_request()
+        data = self._read(
+            f"{self._revision(source_id, trajectory_id, revision_id)}/event",
+            {"eventId": event_id},
+            _EVENTS_LIMIT,
+        )
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("id"), str)
+            or not isinstance(data.get("event"), dict)
+        ):
+            raise _invalid_response()
+        return cast(EvidenceEvent, data)
+
+    def erase_subject(self, end_user_id: str) -> None:
+        """Erase an end user from Learning.
+
+        With a Project key, this covers the evidence that the Project's sources submitted for
+        that user, so the credential that uploaded the data can honor the user's deletion
+        request. A repeat request keeps the first erasure time.
+        """
+        self._write("DELETE", f"{self._evidence}/subjects/{segment(end_user_id)}")
