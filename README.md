@@ -97,13 +97,19 @@ Use `ag-ui`, `atif`, `claude-code`, `codex`, `otlp`, or `recording-interpretatio
 
 `createEvidenceSubmitter` throws `INVALID_SUBMISSION_CONFIG` (500) for an unsafe URL or an invalid scope.
 
-## Migrate capture clients
+## Upgrade from 0.0.1
 
-Change `@copilotkit/learning-sdk/capture`, `/capture/server` and `/atif` imports to the same subpaths of `learning-sdk`. The root `parseTrajectoryEvent` import from `learning-sdk@0.0.1` remains valid. Use `learning-sdk/atif` to exchange ATIF in the new package. Desktop storage and Learning engine integrations are owned by the app and Intelligence.
+`learning-sdk@0.0.1` exported only `parseTrajectoryEvent` from the package root. That import still works with `import` and `require`. The capture client, grant issuer, ATIF codec and evidence submitter are new subpaths. Desktop storage and Learning engine integrations are owned by the app and Intelligence.
+
+## Module formats and Python parity
+
+The package root ships ESM and CommonJS builds. The subpaths `learning-sdk/capture`, `/capture/server`, `/atif` and `/evidence/server` ship ESM only. In a CommonJS project, load them with `import()`, or with `require()` on Node 20.19.6 or 22.12 and later, which can require ES modules.
+
+The Python package covers the server side only: the event validator, capture grant issuer and evidence submitter. It has no ATIF codec and no browser capture. Its evidence submitter takes a `timeout` argument but no cancel signal. The TypeScript submitter has a fixed 15-second timeout and accepts an `AbortSignal`.
 
 ## Build and test
 
-The root event validator supports both `import` and `require`. To build the SDK and run the complete suite, use Node 20.19.6, Node 22.12 or later, pnpm 10.25.0, Python 3.10 or later and uv. From a clean checkout run:
+The root event validator supports both `import` and `require`. The package needs Node 20.19.6 or a later 20.x release, or Node 22.12 or later. To build the SDK and run the complete suite, also use pnpm 10.25.0, Python 3.10 or later and uv. From a clean checkout run:
 
 ```sh
 pnpm install --frozen-lockfile

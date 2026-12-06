@@ -1,7 +1,7 @@
 [project]
 name = "learning-sdk"
 version = "0.1.0"
-description = "Validate Learning collector events and issue trajectory capture grants from a Python server."
+description = "Validate Learning collector events, issue trajectory capture grants and submit evidence from a Python server."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -10,12 +10,20 @@ authors = [{ name = "CopilotKit" }]
 dependencies = []
 classifiers = [
   "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Typing :: Typed",
 ]
 
 [project.urls]
 Repository = "https://github.com/CopilotKit/learning-sdk"
+Issues = "https://github.com/CopilotKit/learning-sdk/issues"
 
 [build-system]
 requires = ["uv_build>=0.11.7,<0.12"]
