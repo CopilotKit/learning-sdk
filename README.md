@@ -20,7 +20,7 @@ const issue = createTrajectoryGrantIssuer({
 async function connect(trajectoryId: string, session: { userId: string } | null) {
   if (!session) return Response.json({ code: "IDENTITY_REQUIRED" }, { status: 401 });
   try {
-    const grant = await issue({ trajectoryId, appUserId: session.userId });
+    const grant = await issue({ trajectoryId, endUserId: session.userId });
     return Response.json(grant, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (!(error instanceof LearningError)) throw error;

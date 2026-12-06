@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
-import { type ApiConfig, createApi, refusal } from "../api.js";
+import { refusal } from "../api.js";
 import { LearningError } from "../errors.js";
+import { invalidResponse, type Page, type PageOptions, parsePage, record } from "../page.js";
+import { createProject, invalidRequest, type ProjectConfig, segment, text } from "../project.js";
 
 export type { Credential } from "../api.js";
 export { LearningError, type LearningErrorCode } from "../errors.js";
+export { type Page, type PageOptions, paginate } from "../page.js";
 
 export type EvidenceFormat = "ag-ui" | "atif" | "claude-code" | "codex" | "otlp";
 
@@ -49,8 +52,6 @@ export interface SourceHealth {
     disableOperator: boolean;
     enableOperator: boolean;
   };
-  /** Collector counters, as decimal strings, on the otel:live source only. */
-  otel?: Record<string, string>;
 }
 
 export interface EvidenceRevisionSummary {
@@ -71,19 +72,15 @@ export interface EvidenceRange extends EvidenceRevisionSummary {
   sequence: number;
 }
 
-export interface EvidenceManifest extends EvidenceRevisionSummary {
-  ranges: Page<EvidenceRange>;
-}
+/**
+ * A sealed revision. `items` holds one page of the producing ranges (`ranges` on the wire) and
+ * `nextCursor` pages through them. The summary fields describe the whole revision.
+ */
+export interface EvidenceManifest extends EvidenceRevisionSummary, Page<EvidenceRange> {}
 
 export interface EvidenceEvent {
   id: string;
   event: Record<string, unknown>;
-}
-
-export interface Page<T> {
-  items: T[];
-  /** Pass as `cursor` for the next page. Null at the end. An empty page is not the end. */
-  nextCursor: string | null;
 }
 
 /** Names one sealed revision. Take all three from a receipt or a revision listing. */
@@ -93,83 +90,35 @@ export interface RevisionLocator {
   revisionId: string;
 }
 
-export interface PageOptions {
-  cursor?: string;
-  /** 1 to 100. */
-  limit?: number;
-  signal?: AbortSignal;
-}
-
-export type EvidenceClientConfig = ApiConfig & {
-  /** Required: the REST paths name the organization. */
-  organizationId: string;
-  /** Required: the REST paths name the Project. A Project key is bound to one Project. */
-  projectId: string;
-};
+export type EvidenceClientConfig = ProjectConfig;
 
 const contentLimit = 1024 * 1024;
 const encoder = new TextEncoder();
-const invalidRequest = (detail: string) =>
-  new LearningError("INVALID_REQUEST", { status: 400, detail });
-const text = (value: unknown, name: string): string => {
-  if (typeof value !== "string" || value.length === 0) throw invalidRequest(`${name} is required.`);
-  return value;
-};
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-const invalidResponse = () => new LearningError("INVALID_RESPONSE", { status: 502 });
-
-function page<T>(data: unknown, itemsOf: (data: Record<string, unknown>) => unknown): Page<T> {
-  const items = record(data) ? itemsOf(data) : undefined;
-  if (
-    !record(data) ||
-    !Array.isArray(items) ||
-    !(data.nextCursor === null || typeof data.nextCursor === "string")
-  )
-    throw invalidResponse();
-  return { items: items as T[], nextCursor: data.nextCursor };
-}
-
 /**
  * A client for the Project's evidence: submit, read, source access, consent and erasure.
  * Run it on a trusted server with a Project key, or give it a token provider to act as a signed-in
  * user. Methods throw LearningError.
  */
 export function createEvidenceClient(config: EvidenceClientConfig) {
-  const api = createApi(config);
-  const bad = () => new LearningError("INVALID_CONFIG", { status: 500 });
-  if (typeof config.organizationId !== "string" || config.organizationId.length === 0) throw bad();
-  if (typeof config.projectId !== "string" || !/^[1-9]\d{0,9}$/u.test(config.projectId))
-    throw bad();
-  const evidence = `/api/v2/organizations/${encodeURIComponent(config.organizationId)}/projects/${encodeURIComponent(config.projectId)}/learning-evidence`;
-  const sourcePath = (sourceId: string) =>
-    `${evidence}/sources/${encodeURIComponent(text(sourceId, "sourceId"))}`;
+  const { api, root, read } = createProject(config);
+  const evidence = `${root}/learning/evidence`;
+  const sourcePath = (sourceId: string) => `${evidence}/sources/${segment(sourceId, "sourceId")}`;
   const revisionPath = (at: RevisionLocator) =>
-    `${sourcePath(at.sourceId)}/trajectories/${encodeURIComponent(text(at.trajectoryId, "trajectoryId"))}/revisions/${encodeURIComponent(text(at.revisionId, "revisionId"))}`;
+    `${sourcePath(at.sourceId)}/trajectories/${segment(at.trajectoryId, "trajectoryId")}/revisions/${segment(at.revisionId, "revisionId")}`;
   const paging = (options: PageOptions = {}) => ({ cursor: options.cursor, limit: options.limit });
 
-  async function read<T>(
-    path: string,
-    query: Record<string, string | number | undefined>,
-    signal: AbortSignal | undefined,
-    parse: (data: unknown) => T,
-    limit = 1024 * 1024,
-  ): Promise<T> {
-    const reply = await api.send({ method: "GET", path, query, signal, limit });
-    if (!reply.ok) throw refusal(reply);
-    return parse(reply.data);
-  }
   async function write(
     method: "PUT" | "DELETE",
     path: string,
     body: unknown,
     signal: AbortSignal | undefined,
+    headers?: Record<string, string>,
   ) {
-    // These set one fixed state, so a repeat is harmless and needs no Idempotency-Key.
     const reply = await api.send({
       method,
       path,
       signal,
+      ...(headers === undefined ? {} : { headers }),
       expect: "none",
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -179,7 +128,10 @@ export function createEvidenceClient(config: EvidenceClientConfig) {
     sourceId: string,
     change: { access: SourceAccess; authority?: "contributor" | "operator" },
     signal?: AbortSignal,
-  ) => write("PUT", sourcePath(sourceId), change, signal);
+  ) =>
+    // setSourceAccess sets one fixed state, so a repeat is harmless: the server takes no
+    // Idempotency-Key or If-Match on it by reviewed exception.
+    write("PUT", sourcePath(sourceId), change, signal);
 
   return {
     /**
@@ -189,9 +141,10 @@ export function createEvidenceClient(config: EvidenceClientConfig) {
     async submit(input: EvidenceBatch, signal?: AbortSignal): Promise<EvidenceReceipt> {
       if (signal?.aborted)
         throw new LearningError("ABORTED", { status: 499, cause: signal.reason });
-      const { sourceId, ...batch } = input;
+      // The batch ID is the Idempotency-Key header, not a body field.
+      const { sourceId, batchId, ...batch } = input;
       if (
-        !/^[\x21-\x7e]{1,128}$/u.test(String(batch.batchId)) ||
+        !/^[\x21-\x7e]{1,128}$/u.test(String(batchId)) ||
         typeof batch.content !== "string" ||
         batch.content.length === 0 ||
         // A lone surrogate would change under UTF-8, so the receipt digest could never match.
@@ -206,7 +159,7 @@ export function createEvidenceClient(config: EvidenceClientConfig) {
       const reply = await api.send({
         method: "POST",
         path: `${sourcePath(sourceId)}/batches`,
-        headers: { "idempotency-key": batch.batchId },
+        headers: { "idempotency-key": batchId },
         body: json,
         signal,
         cutOff: "RECEIPT_UNCONFIRMED",
@@ -215,7 +168,7 @@ export function createEvidenceClient(config: EvidenceClientConfig) {
       const receipt = reply.data;
       if (
         !record(receipt) ||
-        receipt.batchId !== batch.batchId ||
+        receipt.batchId !== batchId ||
         receipt.sourceId !== sourceId ||
         receipt.trajectoryId !== batch.trajectoryId ||
         typeof receipt.revisionId !== "string" ||
@@ -231,7 +184,7 @@ export function createEvidenceClient(config: EvidenceClientConfig) {
       >;
       return {
         sourceId,
-        batchId: batch.batchId,
+        batchId,
         trajectoryId: batch.trajectoryId,
         revisionId,
         eventCount,
@@ -249,9 +202,7 @@ export function createEvidenceClient(config: EvidenceClientConfig) {
       setSourceAccess(sourceId, { access: "revoked", authority: "contributor" }, signal),
 
     listSources: async (options?: PageOptions): Promise<Page<SourceHealth>> =>
-      read(`${evidence}/sources`, paging(options), options?.signal, (data) =>
-        page(data, (d) => d.items),
-      ),
+      read(`${evidence}/sources`, paging(options), options?.signal, (data) => parsePage(data)),
     readSourceHealth: async (sourceId: string, signal?: AbortSignal): Promise<SourceHealth> =>
       read(`${sourcePath(sourceId)}/health`, {}, signal, (data) => {
         if (!record(data) || typeof data.sourceId !== "string") throw invalidResponse();
@@ -264,23 +215,23 @@ export function createEvidenceClient(config: EvidenceClientConfig) {
         `${evidence}/revisions`,
         { ...paging(options), trajectoryId: options.trajectoryId, threadId: options.threadId },
         options.signal,
-        (data) => page(data, (d) => d.items),
+        (data) => parsePage(data),
       ),
     /** The manifest lists its producing ranges one page at a time. */
     readRevision: async (at: RevisionLocator, options?: PageOptions): Promise<EvidenceManifest> =>
       read(revisionPath(at), paging(options), options?.signal, (data) => {
         if (!record(data) || typeof data.revisionId !== "string") throw invalidResponse();
-        return {
-          ...(data as unknown as EvidenceManifest),
-          ranges: page<EvidenceRange>(data.ranges, (d) => d.items),
-        };
+        // The wire names the page `ranges`. It is `items` here, like every other list.
+        const { ranges: _ranges, ...summary } = data;
+        const { items, nextCursor } = parsePage<EvidenceRange>(data, "ranges");
+        return { ...(summary as unknown as EvidenceRevisionSummary), items, nextCursor };
       }),
     readEvents: async (at: RevisionLocator, options?: PageOptions): Promise<Page<EvidenceEvent>> =>
       read(
         `${revisionPath(at)}/events`,
         paging(options),
         options?.signal,
-        (data) => page(data, (d) => d.items),
+        (data) => parsePage(data),
         16 * 1024 * 1024,
       ),
     /** Resolve one event by its native ID. */
@@ -302,17 +253,28 @@ export function createEvidenceClient(config: EvidenceClientConfig) {
       ),
 
     /**
-     * Erase an end user from Learning. With a Project key, this covers the evidence that the
-     * Project's sources submitted for that user, so the credential that uploaded the data can
-     * honor the user's deletion request. A repeat request keeps the first erasure time.
+     * Erase an end user from Learning (`eraseEvidenceSubject`). The server requires a user, service
+     * or federated credential with `learning-evidence:delete`; it does not accept a Project key
+     * today, so that call fails with `REQUEST_REFUSED` (see docs/SERVER-CONTRACT.md).
+     *
+     * The call carries an `Idempotency-Key`. To retry after an uncertain failure, pass the same
+     * `idempotencyKey` again; a fresh random key is used when you pass none. A repeat keeps the
+     * first erasure time.
      */
-    eraseSubject: async (endUserId: string, signal?: AbortSignal) =>
-      write(
+    eraseSubject: async (
+      endUserId: string,
+      options: { idempotencyKey?: string; signal?: AbortSignal } = {},
+    ) => {
+      const key = options.idempotencyKey ?? crypto.randomUUID();
+      if (!/^[\x21-\x7e]{1,128}$/u.test(key)) throw invalidRequest("idempotencyKey is invalid.");
+      return write(
         "DELETE",
-        `${evidence}/subjects/${encodeURIComponent(text(endUserId, "endUserId"))}`,
+        `${evidence}/subjects/${segment(endUserId, "endUserId")}`,
         undefined,
-        signal,
-      ),
+        options.signal,
+        { "idempotency-key": key },
+      );
+    },
   };
 }
 

@@ -36,12 +36,14 @@ it("submits verified scope and stable bytes over authenticated HTTP, including a
   expect(await submit(batch)).toEqual(receipt);
   for (const [url, init] of fetcher.mock.calls) {
     expect(String(url)).toBe(
-      "https://app.example/api/v2/organizations/my-org/projects/42/learning-evidence/sources/importer/batches",
+      "https://app.example/api/v2/organizations/my-org/projects/42/learning/evidence/sources/importer/batches",
     );
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-project-key");
     expect(init?.redirect).toBe("error");
-    const { sourceId: _, ...body } = batch;
+    // The batch ID is the Idempotency-Key header (submitEvidenceBatch), never a body field.
+    const { sourceId: _, batchId, ...body } = batch;
     expect(JSON.parse(String(init?.body))).toEqual(body);
+    expect(new Headers(init?.headers).get("idempotency-key")).toBe(batchId);
   }
 });
 
@@ -343,7 +345,7 @@ const where = (fetcher: ReturnType<typeof vi.fn<typeof fetch>>, call = 0) => {
   const [url, init] = fetcher.mock.calls[call] ?? [];
   return { url: new URL(String(url)), method: init?.method, init };
 };
-const evidence = "/api/v2/organizations/my-org/projects/42/learning-evidence";
+const evidence = "/api/v2/organizations/my-org/projects/42/learning/evidence";
 const locator = { sourceId: "importer", trajectoryId: "session:1", revisionId: "revision-1" };
 const summary = {
   batchId: "attempt:1",
@@ -390,14 +392,21 @@ it("reads a manifest with its ranges, a page of events and one event by its nati
     .mockResolvedValueOnce(
       Response.json({
         ...summary,
-        ranges: { items: [{ ...summary, sequence: 1 }], nextCursor: "r2" },
+        ranges: [{ ...summary, sequence: 1 }],
+        nextCursor: "r2",
       }),
     )
     .mockResolvedValueOnce(Response.json({ items: [event], nextCursor: null }))
     .mockResolvedValueOnce(Response.json({ offset: 0, ...event }));
   const client = createEvidenceClient({ ...config, fetch: fetcher });
   const manifest = await client.readRevision(locator);
-  expect(manifest.ranges.nextCursor).toBe("r2");
+  // The wire names the page `ranges` with a top-level `nextCursor`. The SDK calls it `items`.
+  expect(manifest).toEqual({
+    ...summary,
+    items: [{ ...summary, sequence: 1 }],
+    nextCursor: "r2",
+  });
+  expect(manifest).not.toHaveProperty("ranges");
   expect(where(fetcher, 0).url.pathname).toBe(
     `${evidence}/sources/importer/trajectories/session%3A1/revisions/revision-1`,
   );
@@ -485,11 +494,53 @@ it("erases an end user with the same credential that submitted their data", asyn
     .mockImplementation(async () => new Response(null, { status: 204 }));
   const client = createEvidenceClient({ ...config, fetch: fetcher });
   await client.eraseSubject("user/with space@example.com");
+  await client.eraseSubject("user", { idempotencyKey: "erase:7" });
   const { url, method, init } = where(fetcher);
   expect(method).toBe("DELETE");
   expect(url.pathname).toBe(
     `${evidence}/subjects/${encodeURIComponent("user/with space@example.com")}`,
   );
   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-project-key");
+  // eraseEvidenceSubject requires an Idempotency-Key: random by default, the caller's on a retry.
+  expect(new Headers(init?.headers).get("idempotency-key")).toMatch(/^[0-9a-f-]{36}$/u);
+  expect(new Headers(where(fetcher, 1).init?.headers).get("idempotency-key")).toBe("erase:7");
   await expect(client.eraseSubject("")).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(client.eraseSubject("u", { idempotencyKey: "bad key" })).rejects.toMatchObject({
+    code: "INVALID_REQUEST",
+  });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("maps erasure refusals: a Project key is refused today, a conflicting key is final", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json(
+        { code: "FORBIDDEN", retryable: false, category: "permission" },
+        { status: 403 },
+      ),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ code: "IDEMPOTENCY_KEY_CONFLICT", retryable: false }, { status: 409 }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ code: "IDEMPOTENCY_IN_PROGRESS", retryable: true }, { status: 409 }),
+    );
+  const client = createEvidenceClient({ ...config, fetch: fetcher });
+  await expect(client.eraseSubject("u")).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 403,
+    serverCode: "FORBIDDEN",
+    retryable: false,
+  });
+  await expect(client.eraseSubject("u")).rejects.toMatchObject({
+    code: "IDEMPOTENCY_KEY_CONFLICT",
+    retryable: false,
+  });
+  // The first request is still running: retry with the same key.
+  await expect(client.eraseSubject("u")).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    serverCode: "IDEMPOTENCY_IN_PROGRESS",
+    retryable: true,
+  });
 });

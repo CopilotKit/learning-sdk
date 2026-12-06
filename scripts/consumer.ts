@@ -24,7 +24,7 @@ const issue = createTrajectoryGrantIssuer({
   fetch: async () => Response.json({ trajectoryId: id, joinToken: "fixture" }),
 });
 assert.equal(
-  (await issue({ trajectoryId: id, appUserId: "verified" })).realtime.topic,
+  (await issue({ trajectoryId: id, endUserId: "verified" })).realtime.topic,
   `trajectory:${id}`,
 );
 const evidence = createEvidenceClient({
