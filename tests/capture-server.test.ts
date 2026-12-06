@@ -7,7 +7,7 @@ const config = {
   appApiUrl: "https://app.example",
   gatewayUrl: "wss://realtime.example/client",
 };
-const source = { trajectoryId: id, appUserId: "verified-user", appUserName: "Casey" };
+const source = { trajectoryId: id, endUserId: "verified-user", appUserName: "Casey" };
 
 it("uses the server's Project credential, identity, and configured gateway for a one-use grant", async () => {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
@@ -29,6 +29,18 @@ it("uses the server's Project credential, identity, and configured gateway for a
   expect(init?.redirect).toBe("error");
   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-project-credential");
   expect(JSON.parse(String(init?.body))).toEqual(source);
+});
+
+it("sends only the issueTrajectoryGrant fields, with the end user as endUserId", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(Response.json({ trajectoryId: id, joinToken: "single-use" }));
+  const issue = createTrajectoryGrantIssuer({ ...config, fetch: fetcher });
+  const request = { ...source, learningContainerIds: ["checkout"], isAdmin: true };
+  await issue(request as typeof source);
+  const body = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body));
+  expect(body).toEqual({ ...source, learningContainerIds: ["checkout"] });
+  expect(body).not.toHaveProperty("appUserId");
 });
 
 it.each([
@@ -65,7 +77,7 @@ it("refuses a grant belonging to another trajectory and never forwards the token
 it("refuses an absent identity before contacting Intelligence", async () => {
   const fetcher = vi.fn<typeof fetch>();
   const issue = createTrajectoryGrantIssuer({ ...config, fetch: fetcher });
-  await expect(issue({ ...source, appUserId: "  " })).rejects.toMatchObject({ status: 400 });
+  await expect(issue({ ...source, endUserId: "  " })).rejects.toMatchObject({ status: 400 });
   expect(fetcher).not.toHaveBeenCalled();
 });
 

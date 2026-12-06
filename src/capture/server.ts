@@ -9,7 +9,7 @@ export interface TrajectoryGrantRequest {
   /** The capture ID the browser sent. The server checks that it is a UUID. */
   trajectoryId: string;
   /** The user ID from your verified session. */
-  appUserId: string;
+  endUserId: string;
   appUserName?: string;
   learningContainerIds?: string[];
 }
@@ -56,19 +56,19 @@ export function createTrajectoryGrantIssuer(config: ApiConfig & { gatewayUrl: st
     request: TrajectoryGrantRequest,
     signal?: AbortSignal,
   ): Promise<TrajectoryGrant> => {
-    const { trajectoryId, appUserId } = request ?? {};
+    const { trajectoryId, endUserId, appUserName, learningContainerIds } = request ?? {};
     if (
       typeof trajectoryId !== "string" ||
       !trajectoryId ||
-      typeof appUserId !== "string" ||
-      !appUserId.trim()
+      typeof endUserId !== "string" ||
+      !endUserId.trim()
     )
       throw new LearningError("VALIDATION_ERROR", { status: 400 });
     const reply = await api
       .send({
         method: "POST",
         path: "/api/trajectories/join",
-        body: JSON.stringify(request),
+        body: JSON.stringify({ trajectoryId, endUserId, appUserName, learningContainerIds }),
         signal,
       })
       .catch((error: unknown) => {
