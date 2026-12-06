@@ -44,8 +44,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node scripts/build-root-cjs.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run tests --exclude tests/package.test.mjs",
-    "test:package": "node --test tests/package.test.mjs",
+    "test": "vitest run tests --exclude tests/package.test.mjs --exclude tests/readback-example.test.mjs",
+    "test:package": "node --test tests/package.test.mjs tests/readback-example.test.mjs",
     "lint": "biome check --error-on-warnings src tests",
     "prepare": "npm run build"
   },

@@ -24,5 +24,5 @@ node root-consumer.cjs
 uv venv "$work/venv" --python "${LEARNING_TEST_PYTHON:-python3}"
 uv pip install --offline --no-deps --python "$work/venv/bin/python" "$work"/artifacts/*.whl
 mkdir "$work/consumer-tests"
-cp "$project"/python/tests/test_*.py "$work/consumer-tests/"
+cp "$project"/python/tests/test_*.py "$project/examples/producer-readback/python_example.py" "$work/consumer-tests/"
 "$work/venv/bin/python" -I -m unittest discover -s "$work/consumer-tests"
