@@ -3,6 +3,7 @@ import { type ApiConfig, createApi, refusal } from "../api.js";
 import { LearningError } from "../errors.js";
 
 export type { Credential } from "../api.js";
+export { LearningError, type LearningErrorCode } from "../errors.js";
 
 export type EvidenceFormat = "ag-ui" | "atif" | "claude-code" | "codex" | "otlp";
 
