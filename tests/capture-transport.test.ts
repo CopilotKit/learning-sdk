@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fetchCaptureGrant, GatewayRefusal, openCaptureChannel } from "../src/capture/transport";
+import { fetchCaptureGrant, isGatewayReply, openCaptureChannel } from "../src/capture/transport";
 import { FakeSocket } from "./support/fake-socket";
 
 const id = "11111111-2222-4333-8444-555555555555";
@@ -44,10 +44,10 @@ function reply(socket: FakeSocket, response: object, status = "ok") {
   socket.receive([frame[0], frame[1], frame[2], "phx_reply", { status, response }]);
 }
 
-async function opened(supportsFinish = true) {
+async function opened() {
   const connection = start();
   connection.socket.open();
-  reply(connection.socket, { supportsFinish });
+  reply(connection.socket, {});
   return { ...connection, channel: await connection.opening };
 }
 
@@ -128,7 +128,6 @@ it("matches Phoenix refs, topics, one-time token, stable batch and positive fini
     "wss://gateway.example/client/websocket?join_token=one%2Fuse%2B&vsn=2.0.0",
   );
   expect(socket.sent).toEqual([["1", "1", topic, "phx_join", {}]]);
-  expect(channel.supportsFinish).toBe(true);
   const pushing = channel.events(batch, signal());
   const sent = socket.sent.at(-1);
   if (!sent) throw new Error("Missing events frame");
@@ -146,13 +145,13 @@ it("matches Phoenix refs, topics, one-time token, stable batch and positive fini
   expect(lost).not.toHaveBeenCalled();
 });
 
-it("omits batchId and refuses finish on an older gateway", async () => {
-  const { socket, channel } = await opened(false);
-  const pushing = channel.events(batch, signal());
-  expect(socket.sent.at(-1)?.[4]).toEqual({ events: batch.events, dropped: 1 });
-  reply(socket, { highestSeq: 7, accepted: 1, rejected: 1 });
-  await expect(pushing).resolves.toEqual({ highestSeq: 7, accepted: 1, rejected: 1 });
-  await expect(channel.finish(signal())).rejects.toMatchObject({ code: "FINISH_UNSUPPORTED" });
+it("on page exit sends every batch and then finish in order, with no reply expected", async () => {
+  const { socket, channel } = await opened();
+  const second = { ...batch, batchId: "aaaaaaaa-8888-4777-8666-555555555555", dropped: 0 };
+  channel.exit([batch, second]);
+  expect(socket.sent.slice(1).map((frame) => frame[3])).toEqual(["events", "events", "finish"]);
+  expect(socket.sent[1]?.[4]).toEqual(batch);
+  expect(socket.sent[2]?.[4]).toEqual(second);
   channel.close();
 });
 
@@ -259,6 +258,6 @@ it("requests a fresh connection when the gateway loses its capture lease", async
   const write = channel.events(batch, signal());
   reply(socket, { reason: "connection_lost" }, "error");
   await expect(write).rejects.toMatchObject({ code: "CONNECTION_LOST", retryable: true });
-  await expect(write).rejects.toBeInstanceOf(GatewayRefusal);
+  await write.catch((error) => expect(isGatewayReply(error)).toBe(true));
   channel.close();
 });

@@ -1,6 +1,5 @@
-import { Cause, Effect, Exit } from "effect";
-import { createActor, setup } from "xstate";
 import { readBoundedJson } from "../bounded-json.js";
+import { LearningError, type LearningErrorCode } from "../errors.js";
 
 export interface CaptureGrant {
   joinToken: string;
@@ -20,24 +19,26 @@ export interface CaptureAck {
 }
 
 export interface CaptureChannel {
-  readonly supportsFinish: boolean;
   events(batch: CaptureBatch, signal: AbortSignal): Promise<CaptureAck>;
   finish(signal: AbortSignal): Promise<void>;
+  /** Page exit: send these batches and then finish, in order, without waiting for any reply. */
+  exit(batches: readonly CaptureBatch[]): void;
   close(): void;
 }
 
-export class CaptureTransportError extends Error {
-  constructor(
-    readonly code: string,
-    readonly retryable = false,
-  ) {
-    super(code);
-    this.name = "CaptureTransportError";
-  }
-}
+/** Gateway error replies, as opposed to a dropped socket. The reply proves the gateway refused first. */
+const gatewayReplies = new WeakSet<LearningError>();
+export const isGatewayReply = (error: unknown) =>
+  error instanceof LearningError && gatewayReplies.has(error);
 
-/** An error reply from the gateway to one request. A dropped socket is never one. */
-export class GatewayRefusal extends CaptureTransportError {}
+const fail = (code: LearningErrorCode, retryable = false) => new LearningError(code, { retryable });
+
+/** An error that stands for a gateway reply. The capture client treats it as proof of a refusal. */
+export function gatewayRefusal(code: LearningErrorCode, retryable = false) {
+  const error = fail(code, retryable);
+  gatewayReplies.add(error);
+  return error;
+}
 
 export interface CaptureGrantOptions {
   runtimeUrl: string;
@@ -60,12 +61,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
 function endpoint(value: string, secure: "https:" | "wss:", base?: string): URL {
-  const code = secure === "https:" ? "INVALID_RUNTIME_URL" : "INVALID_GRANT";
+  const code = secure === "https:" ? "INVALID_CONFIG" : "INVALID_GRANT";
   let url: URL;
   try {
     url = new URL(value, base);
   } catch {
-    throw new CaptureTransportError(code);
+    throw fail(code);
   }
   const plaintext = secure === "https:" ? "http:" : "ws:";
   if (
@@ -75,7 +76,7 @@ function endpoint(value: string, secure: "https:" | "wss:", base?: string): URL 
     url.href.includes("?") ||
     url.href.includes("#")
   )
-    throw new CaptureTransportError(code);
+    throw fail(code);
   return url;
 }
 
@@ -89,10 +90,9 @@ function parseGrant(body: unknown, id: string, gatewayOrigin?: string): CaptureG
     typeof body.realtime.clientUrl !== "string" ||
     body.realtime.topic !== `trajectory:${id}`
   )
-    throw new CaptureTransportError("INVALID_GRANT");
+    throw fail("INVALID_GRANT");
   const url = endpoint(body.realtime.clientUrl, "wss:");
-  if (gatewayOrigin !== undefined && url.origin !== gatewayOrigin)
-    throw new CaptureTransportError("INVALID_GRANT");
+  if (gatewayOrigin !== undefined && url.origin !== gatewayOrigin) throw fail("INVALID_GRANT");
   return {
     joinToken: body.joinToken,
     realtime: { clientUrl: url.href, topic: body.realtime.topic },
@@ -100,7 +100,7 @@ function parseGrant(body: unknown, id: string, gatewayOrigin?: string): CaptureG
 }
 
 // Only known public reasons may cross the boundary. Arbitrary upstream strings can contain secrets.
-const GRANT_CODES = new Set([
+const GRANT_CODES = new Set<LearningErrorCode>([
   "TRAJECTORY_CLOSED",
   "TRAJECTORY_APP_USER_CONFLICT",
   "CONNECTION_FAILED",
@@ -130,61 +130,47 @@ export async function fetchCaptureGrant(
       encodeURIComponent(trajectoryId) +
       "/connect"
     : runtime.href;
-  const timeout = new AbortController();
-  const deadline = setTimeout(() => timeout.abort(), TIMEOUT_MS);
-  const read = Effect.tryPromise({
-    try: async (interrupted) => {
-      const request = AbortSignal.any([signal, interrupted, timeout.signal]);
-      request.throwIfAborted();
-      const headers = new Headers(options.headers);
-      headers.set("Content-Type", "application/json");
-      const response = await fetch(url, {
-        method: "POST",
-        redirect: "error",
-        cache: "no-store",
-        credentials: options.credentials,
-        headers,
-        signal: request,
-        body: JSON.stringify(
-          rest ? {} : { method: "trajectory/connect", params: { trajectoryId }, body: {} },
-        ),
-      });
-      const body = await readBoundedJson(response, MAX_REPLY_BYTES, request).catch(() => undefined);
-      request.throwIfAborted();
-      if (!response.ok) {
-        const retryable =
-          response.status >= 500 || response.status === 408 || response.status === 429;
-        const code =
-          isRecord(body) && typeof body.code === "string" && GRANT_CODES.has(body.code)
-            ? body.code
-            : "GRANT_REFUSED";
-        // Unmodified Runtime masks the upstream closed code as CONNECTION_FAILED/409.
-        // Only positive, status-matched closure authorizes rotating a trajectory ID.
-        if (code === "TRAJECTORY_CLOSED" && response.status !== 409)
-          throw new CaptureTransportError("GRANT_REFUSED", retryable);
-        throw new CaptureTransportError(code, retryable);
-      }
-      return parseGrant(body, trajectoryId, options.gatewayOrigin);
-    },
-    catch: (error) => {
-      if (signal.aborted) return new CaptureTransportError("ABORTED");
-      if (timeout.signal.aborted) return new CaptureTransportError("TIMEOUT", true);
-      return error instanceof CaptureTransportError
-        ? error
-        : new CaptureTransportError("CONNECTION_LOST", true);
-    },
-  });
+  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const request = AbortSignal.any([signal, timeout]);
   try {
-    const result = await Effect.runPromiseExit(read, { signal });
-    if (Exit.isSuccess(result)) return result.value;
-    if (signal.aborted) throw new CaptureTransportError("ABORTED");
-    throw Cause.squash(result.cause);
-  } finally {
-    clearTimeout(deadline);
+    request.throwIfAborted();
+    const headers = new Headers(options.headers);
+    headers.set("Content-Type", "application/json");
+    const response = await fetch(url, {
+      method: "POST",
+      redirect: "error",
+      cache: "no-store",
+      credentials: options.credentials,
+      headers,
+      signal: request,
+      body: JSON.stringify(
+        rest ? {} : { method: "trajectory/connect", params: { trajectoryId }, body: {} },
+      ),
+    });
+    const body = await readBoundedJson(response, MAX_REPLY_BYTES, request).catch(() => undefined);
+    request.throwIfAborted();
+    if (!response.ok) {
+      const retryable =
+        response.status >= 500 || response.status === 408 || response.status === 429;
+      const code =
+        isRecord(body) &&
+        typeof body.code === "string" &&
+        GRANT_CODES.has(body.code as LearningErrorCode)
+          ? (body.code as LearningErrorCode)
+          : "GRANT_REFUSED";
+      throw new LearningError(code, { status: response.status, retryable });
+    }
+    return parseGrant(body, trajectoryId, options.gatewayOrigin);
+  } catch (error) {
+    if (signal.aborted) throw fail("ABORTED");
+    if (timeout.aborted) throw fail("TIMEOUT", true);
+    throw error instanceof LearningError ? error : fail("CONNECTION_LOST", true);
   }
 }
 
-const RETRYABLE_REASONS = new Set([
+// Each gateway reason, upper-cased, is a LearningErrorCode.
+type Reason = Lowercase<LearningErrorCode>;
+const RETRYABLE_REASONS = new Set<Reason>([
   "connection_lost",
   "authority_unavailable",
   "api_key_authority_unavailable",
@@ -194,7 +180,7 @@ const RETRYABLE_REASONS = new Set([
   "storage_unavailable",
   "session_expired",
 ]);
-const TERMINAL_REASONS = new Set([
+const TERMINAL_REASONS = new Set<Reason>([
   "unauthorized",
   "token_not_trajectory_scoped",
   "trajectory_closed",
@@ -212,14 +198,14 @@ const TERMINAL_REASONS = new Set([
   "unsupported_event",
 ]);
 
-function gatewayError(body: unknown, reply = false): CaptureTransportError {
-  const Refusal = reply ? GatewayRefusal : CaptureTransportError;
+function gatewayError(body: unknown, reply = false): LearningError {
   const reason = isRecord(body) ? body.reason : undefined;
-  if (typeof reason === "string") {
-    if (RETRYABLE_REASONS.has(reason)) return new Refusal(reason.toUpperCase(), true);
-    if (TERMINAL_REASONS.has(reason)) return new Refusal(reason.toUpperCase());
-  }
-  return new Refusal("CHANNEL_REFUSED");
+  const code = typeof reason === "string" ? reason.toUpperCase() : "";
+  const known = RETRYABLE_REASONS.has(reason as Reason) || TERMINAL_REASONS.has(reason as Reason);
+  const make = reply ? gatewayRefusal : fail;
+  return known
+    ? make(code as LearningErrorCode, RETRYABLE_REASONS.has(reason as Reason))
+    : make("CHANNEL_REFUSED");
 }
 
 function acknowledge(body: unknown, batch: CaptureBatch): CaptureAck {
@@ -238,66 +224,53 @@ function acknowledge(body: unknown, batch: CaptureBatch): CaptureAck {
         return { accepted, rejected, highestSeq };
     }
   }
-  throw new CaptureTransportError("PERSISTENCE_UNKNOWN");
+  throw fail("PERSISTENCE_UNKNOWN");
 }
-
-const lifetime = setup({
-  types: { events: {} as { type: "OPEN" } | { type: "JOIN" } | { type: "END" } },
-}).createMachine({
-  initial: "opening",
-  on: { END: ".closed" },
-  states: {
-    opening: { on: { OPEN: "joining" } },
-    joining: { on: { JOIN: "joined" } },
-    joined: {},
-    closed: { type: "final" },
-  },
-});
 
 interface Pending {
   ref: string;
-  settle: (body: unknown, error?: CaptureTransportError) => void;
+  settle: (body: unknown, error?: LearningError) => void;
 }
 
-/** One socket consumes one token. The capture actor owns reconnects and same-batch retries. */
+/** One socket consumes one token. The capture client owns reconnects and same-batch retries. */
 export async function openCaptureChannel(
   grant: CaptureGrant,
   trajectoryId: string,
   signal: AbortSignal,
-  onClose: (error: CaptureTransportError) => void,
+  onClose: (error: LearningError) => void,
 ): Promise<CaptureChannel> {
-  if (signal.aborted) throw new CaptureTransportError("ABORTED");
+  if (signal.aborted) throw fail("ABORTED");
   const { joinToken, realtime } = parseGrant(grant, trajectoryId);
   let socket: WebSocket;
   try {
     socket = new WebSocket(socketUrl(realtime.clientUrl, joinToken));
   } catch {
-    throw new CaptureTransportError("CONNECTION_LOST", true);
+    throw fail("CONNECTION_LOST", true);
   }
-  const state = createActor(lifetime).start();
+  let phase: "opening" | "joining" | "joined" | "closed" = "opening";
   const topic = realtime.topic;
   return new Promise<CaptureChannel>((resolve, reject) => {
-    const lost = () => new CaptureTransportError("CONNECTION_LOST", true);
-    const timedOut = () => new CaptureTransportError("TIMEOUT", true);
+    const lost = () => fail("CONNECTION_LOST", true);
+    const timedOut = () => fail("TIMEOUT", true);
     let ref = 1;
     let pending: Pending | undefined;
     let heartbeatRef: string | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     const handshake = setTimeout(() => close(timedOut()), TIMEOUT_MS);
-    const cancelJoin = () => close(new CaptureTransportError("ABORTED"));
+    const cancelJoin = () => close(fail("ABORTED"));
 
-    function close(error?: CaptureTransportError) {
-      const snapshot = state.getSnapshot();
-      if (snapshot.matches("closed")) return;
-      state.send({ type: "END" });
+    function close(error?: LearningError) {
+      if (phase === "closed") return;
+      const wasJoined = phase === "joined";
+      phase = "closed";
       clearTimeout(handshake);
       clearInterval(heartbeat);
       signal.removeEventListener("abort", cancelJoin);
       socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
       socket.close();
-      const reason = error ?? new CaptureTransportError("CHANNEL_CLOSED");
+      const reason = error ?? fail("CHANNEL_CLOSED");
       pending?.settle(undefined, reason);
-      if (!snapshot.matches("joined")) reject(reason);
+      if (!wasJoined) reject(reason);
       else if (error) onClose(error);
     }
     function send(
@@ -315,13 +288,12 @@ export async function openCaptureChannel(
       }
     }
     function request(event: string, body: unknown, signal: AbortSignal): Promise<unknown> {
-      if (!state.getSnapshot().matches("joined"))
-        return Promise.reject(new CaptureTransportError("CHANNEL_CLOSED"));
-      if (signal.aborted) return Promise.reject(new CaptureTransportError("ABORTED"));
-      if (pending) return Promise.reject(new CaptureTransportError("REQUEST_IN_FLIGHT"));
+      if (phase !== "joined") return Promise.reject(fail("CHANNEL_CLOSED"));
+      if (signal.aborted) return Promise.reject(fail("ABORTED"));
+      if (pending) return Promise.reject(fail("REQUEST_IN_FLIGHT"));
       return new Promise((resolve, reject) => {
         const requestRef = String(++ref);
-        const cancel = () => close(new CaptureTransportError("ABORTED"));
+        const cancel = () => close(fail("ABORTED"));
         const timer = setTimeout(() => close(timedOut()), TIMEOUT_MS);
         pending = {
           ref: requestRef,
@@ -337,27 +309,25 @@ export async function openCaptureChannel(
         send("1", requestRef, topic, event, body);
       });
     }
-    function joined(body: Record<string, unknown>) {
-      const supportsFinish = body.supportsFinish === true;
+    function joined() {
       clearTimeout(handshake);
       signal.removeEventListener("abort", cancelJoin);
-      state.send({ type: "JOIN" });
+      phase = "joined";
       heartbeat = setInterval(() => {
         if (heartbeatRef) return close(timedOut());
         heartbeatRef = String(++ref);
         send(null, heartbeatRef, "phoenix", "heartbeat", {});
       }, HEARTBEAT_MS);
       resolve({
-        supportsFinish,
-        events: async (batch, signal) => {
-          const payload = supportsFinish ? batch : { events: batch.events, dropped: batch.dropped };
-          return acknowledge(await request("events", payload, signal), batch);
-        },
+        events: async (batch, signal) => acknowledge(await request("events", batch, signal), batch),
         finish: async (signal) => {
-          if (!supportsFinish) throw new CaptureTransportError("FINISH_UNSUPPORTED");
           const reply = await request("finish", {}, signal);
-          if (!isRecord(reply) || reply.status !== "sealed")
-            throw new CaptureTransportError("PERSISTENCE_UNKNOWN");
+          if (!isRecord(reply) || reply.status !== "sealed") throw fail("PERSISTENCE_UNKNOWN");
+        },
+        exit: (batches) => {
+          if (phase !== "joined") return;
+          for (const batch of batches) send("1", String(++ref), topic, "events", batch);
+          send("1", String(++ref), topic, "finish", {});
         },
         close: () => close(),
       });
@@ -365,7 +335,7 @@ export async function openCaptureChannel(
 
     signal.addEventListener("abort", cancelJoin, { once: true });
     socket.onopen = () => {
-      state.send({ type: "OPEN" });
+      phase = "joining";
       send("1", "1", topic, "phx_join", {});
     };
     socket.onerror = socket.onclose = () => close(lost());
@@ -375,10 +345,9 @@ export async function openCaptureChannel(
         if (typeof data !== "string" || data.length > MAX_REPLY_BYTES) throw new Error();
         frame = JSON.parse(data);
       } catch {
-        return close(new CaptureTransportError("PERSISTENCE_UNKNOWN"));
+        return close(fail("PERSISTENCE_UNKNOWN"));
       }
-      if (!Array.isArray(frame) || frame.length !== 5)
-        return close(new CaptureTransportError("PERSISTENCE_UNKNOWN"));
+      if (!Array.isArray(frame) || frame.length !== 5) return close(fail("PERSISTENCE_UNKNOWN"));
       const [joinRef, messageRef, channel, event, payload] = frame;
       if (
         channel === "phoenix" &&
@@ -395,18 +364,18 @@ export async function openCaptureChannel(
       if (event === "phx_close" || event === "phx_error") return close(lost());
       if (event === "expired") return close(gatewayError(payload));
       if (joinRef !== "1" || event !== "phx_reply") return;
-      const joining = state.getSnapshot().matches("joining") && messageRef === "1";
+      const joining = phase === "joining" && messageRef === "1";
       if (!joining && (!pending || pending.ref !== messageRef)) return;
       if (
         !isRecord(payload) ||
         !isRecord(payload.response) ||
         (payload.status !== "ok" && payload.status !== "error")
       )
-        return close(new CaptureTransportError("PERSISTENCE_UNKNOWN"));
+        return close(fail("PERSISTENCE_UNKNOWN"));
       const error = payload.status === "error" ? gatewayError(payload.response, true) : undefined;
       if (joining) {
         if (error) close(error);
-        else joined(payload.response);
+        else joined();
       } else pending?.settle(payload.response, error);
     };
   });

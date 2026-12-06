@@ -1,6 +1,6 @@
 import { hash } from "fast-sha256";
-import type { AtifContentPart, AtifMediaType, AtifTrajectory } from "./schema.js";
-import { ATIF_MAX_INPUT_BYTES, ATIF_MAX_MEDIA, pathKey } from "./schema.js";
+import { ATIF_MAX_INPUT_BYTES, ATIF_MAX_MEDIA, invalidAtif, pathKey } from "./schema.js";
+import type { AtifContentPart, AtifMediaType, AtifTrajectory } from "./types.js";
 
 export const sha256 = (bytes: Uint8Array) =>
   Array.from(hash(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -16,11 +16,11 @@ export function referencedMedia(trajectory: AtifTrajectory) {
       const type = media.get(path);
       const key = pathKey(path);
       if ((type && type !== media_type) || (!type && keys.has(key))) {
-        throw new TypeError("Conflicting ATIF media paths or types.");
+        throw invalidAtif("Conflicting ATIF media paths or types.");
       }
       media.set(path, media_type);
       keys.add(key);
-      if (media.size > ATIF_MAX_MEDIA) throw new TypeError("Too many ATIF media attachments.");
+      if (media.size > ATIF_MAX_MEDIA) throw invalidAtif("Too many ATIF media attachments.");
     }
   };
   const visit = (document: AtifTrajectory) => {
@@ -54,7 +54,7 @@ export function verifyMediaType(bytes: Uint8Array, mediaType: AtifMediaType) {
     "audio/webm": prefix(0x1a, 0x45, 0xdf, 0xa3),
     "audio/aiff": ascii("FORM") && (ascii("AIFF", 8) || ascii("AIFC", 8)),
   };
-  if (!matches[mediaType]) throw new TypeError("ATIF attachment does not match its media type.");
+  if (!matches[mediaType]) throw invalidAtif("ATIF attachment does not match its media type.");
 }
 
 export function fromBase64(value: string) {
@@ -62,11 +62,11 @@ export function fromBase64(value: string) {
   try {
     decoded = atob(value);
   } catch {
-    throw new TypeError("ATIF attachment must be base64 encoded.");
+    throw invalidAtif("ATIF attachment must be base64 encoded.");
   }
   // The wire form is canonical padded base64.
   if (!decoded.length || btoa(decoded) !== value) {
-    throw new TypeError("ATIF attachment must be base64 encoded.");
+    throw invalidAtif("ATIF attachment must be base64 encoded.");
   }
   const bytes = new Uint8Array(decoded.length);
   for (let index = 0; index < bytes.length; index++) bytes[index] = decoded.charCodeAt(index);
@@ -88,16 +88,16 @@ export function verifyBundleMedia(trajectory: AtifTrajectory, media: Record<stri
   let total = 0;
   for (const [path, content] of Object.entries(media)) {
     const mediaType = references.get(path);
-    if (!mediaType) throw new TypeError("ATIF bundle contains an unreferenced attachment.");
+    if (!mediaType) throw invalidAtif("ATIF bundle contains an unreferenced attachment.");
     if (total + Math.floor((content.length / 4) * 3) > ATIF_MAX_INPUT_BYTES + 2) {
-      throw new TypeError("ATIF bundle is too large.");
+      throw invalidAtif("ATIF bundle is too large.");
     }
     const bytes = fromBase64(content);
     total += bytes.length;
-    if (total > ATIF_MAX_INPUT_BYTES) throw new TypeError("ATIF bundle is too large.");
+    if (total > ATIF_MAX_INPUT_BYTES) throw invalidAtif("ATIF bundle is too large.");
     verifyMediaType(bytes, mediaType);
     attachments.set(path, { mediaType, bytes });
   }
-  if (attachments.size !== references.size) throw new TypeError("An ATIF attachment is missing.");
+  if (attachments.size !== references.size) throw invalidAtif("An ATIF attachment is missing.");
   return attachments;
 }

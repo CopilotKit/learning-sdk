@@ -16,12 +16,16 @@ export interface Queue {
 
 const encoder = new TextEncoder();
 const maxWireEvents = 50;
-const maxWireBytes = 65_536;
-const maxEventBytes = 16_384;
-// Allow two complete collector flushes while waiting for an ACK. Individual event limits
-// bound this backlog to 1.5625 MiB of serialized evidence, plus one in-flight wire batch.
 const maxQueuedEvents = maxWireEvents * 2;
 const maxDropped = 2_147_483_647;
+// The gateway refuses a batch over 64 KiB and an event over 16 KiB, measured on its own JSON
+// re-encoding. That can run longer than JSON.stringify (a number such as 1e-7 gains two bytes).
+// Sizing against 3/4 of each limit keeps ordinary payloads clear of both. A payload made almost
+// entirely of such numbers can still land over a limit. The gateway then rejects the event, and
+// the ACK reports it.
+const safetyMargin = 4 / 3;
+const maxWireBytes = Math.floor(65_536 / safetyMargin);
+const maxEventBytes = Math.floor(16_384 / safetyMargin);
 const envelopeBytes = encoder.encode(
   JSON.stringify({
     batchId: "00000000-0000-0000-0000-000000000000",
@@ -29,19 +33,6 @@ const envelopeBytes = encoder.encode(
     dropped: maxDropped,
   }),
 ).length;
-
-// The gateway measures both limits on its own Jason re-encoding of the payload. Erlang
-// writes a float with a one-digit mantissa and an exponent as "1.0e-7", where JavaScript
-// writes "1e-7": two bytes more. Every other number is the same length or shorter there,
-// and Jason escapes strings as JSON.stringify does. Count two bytes per such number.
-function gatewayGrowth(value: unknown): number {
-  if (typeof value === "number") return /^\de/.test(String(Math.abs(value))) ? 2 : 0;
-  if (value === null || typeof value !== "object") return 0;
-  let growth = 0;
-  for (const item of Array.isArray(value) ? value : Object.values(value))
-    growth += gatewayGrowth(item);
-  return growth;
-}
 
 export const emptyQueue = (): Queue => ({ events: [], dropped: 0 });
 export const addLoss = (prior: number, count: number) =>
@@ -54,7 +45,11 @@ export function firstSequence() {
   return (random.getUint32(0) & 0xfffff) * 2 ** 32 + random.getUint32(4);
 }
 
-export function enqueue(queue: Queue, batch: CollectorBatch, nextSeq: number, collector: boolean) {
+/**
+ * Queue events as wire events. An object value keeps its fields and gains `seq`, which a
+ * collector's own `seq` replaces. Any other value is wrapped as `{ data: value }`.
+ */
+export function enqueue(queue: Queue, batch: CollectorBatch, nextSeq: number) {
   const events = [...queue.events];
   let dropped = addLoss(queue.dropped, batch.dropped ?? 0);
   let accepted = 0;
@@ -67,19 +62,11 @@ export function enqueue(queue: Queue, batch: CollectorBatch, nextSeq: number, co
       // Snapshot now. Application mutation or toJSON must never change a retried batch.
       const { type, name, timestamp, value } = parseTrajectoryEvent(source);
       const fields =
-        value !== null &&
-        typeof value === "object" &&
-        !Array.isArray(value) &&
-        (collector || !Object.hasOwn(value, "seq"))
+        value !== null && typeof value === "object" && !Array.isArray(value)
           ? value
           : { data: value };
-      const wire = {
-        type,
-        name,
-        timestamp,
-        value: { ...fields, seq: nextSeq },
-      };
-      const size = encoder.encode(JSON.stringify(wire)).length + gatewayGrowth(wire);
+      const wire = { type, name, timestamp, value: { ...fields, seq: nextSeq } };
+      const size = encoder.encode(JSON.stringify(wire)).length;
       if (size > maxEventBytes) {
         dropped = addLoss(dropped, 1);
         continue;

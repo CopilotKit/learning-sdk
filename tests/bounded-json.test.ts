@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { BoundedJsonError, readBoundedJson } from "../src/bounded-json";
+import { readBoundedJson } from "../src/bounded-json";
+import { LearningError } from "../src/errors";
 
 const body = (...parts: (string | Uint8Array)[]) =>
   new Response(
@@ -11,10 +12,10 @@ const body = (...parts: (string | Uint8Array)[]) =>
       },
     }),
   );
-const reason = (promise: Promise<unknown>) =>
+const code = (promise: Promise<unknown>) =>
   promise.then(
     () => "read",
-    (error: unknown) => (error instanceof BoundedJsonError ? error.reason : "other"),
+    (error: unknown) => (error instanceof LearningError ? error.code : "other"),
   );
 
 it("parses JSON across chunks within the limit", async () => {
@@ -22,13 +23,15 @@ it("parses JSON across chunks within the limit", async () => {
 });
 
 it("refuses a body over the limit, broken UTF-8, bad JSON, no body, or an abort", async () => {
-  expect(await reason(readBoundedJson(body("[", "1".repeat(64), "]"), 16))).toBe("too_large");
-  expect(await reason(readBoundedJson(body(new Uint8Array([0x22, 0xff, 0x22])), 16))).toBe(
-    "invalid_utf8",
+  expect(await code(readBoundedJson(body("[", "1".repeat(64), "]"), 16))).toBe(
+    "RESPONSE_TOO_LARGE",
   );
-  expect(await reason(readBoundedJson(body("{"), 16))).toBe("invalid_json");
-  expect(await reason(readBoundedJson(new Response(null), 16))).toBe("empty");
+  expect(await code(readBoundedJson(body(new Uint8Array([0x22, 0xff, 0x22])), 16))).toBe(
+    "INVALID_RESPONSE",
+  );
+  expect(await code(readBoundedJson(body("{"), 16))).toBe("INVALID_RESPONSE");
+  expect(await code(readBoundedJson(new Response(null), 16))).toBe("INVALID_RESPONSE");
   const controller = new AbortController();
   controller.abort();
-  expect(await reason(readBoundedJson(body("{}"), 16, controller.signal))).toBe("aborted");
+  expect(await code(readBoundedJson(body("{}"), 16, controller.signal))).toBe("ABORTED");
 });

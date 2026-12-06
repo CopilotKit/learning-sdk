@@ -1,112 +1,96 @@
-import { Cause, Effect, Exit } from "effect";
-import { z } from "zod";
-import { readBoundedJson } from "../bounded-json.js";
+import { type ApiConfig, createApi, refusal } from "../api.js";
+import { LearningError } from "../errors.js";
 import { serverEndpoint } from "../server-endpoint.js";
 
-const identity = z
-  .object({
-    trajectoryId: z.uuid(),
-    appUserId: z.string().trim().min(1).max(255),
-    appUserName: z.string().trim().min(1).max(255).optional(),
-    learningContainerIds: z
-      .array(
-        z
-          .string()
-          .trim()
-          .min(1)
-          .max(64)
-          .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
-      )
-      .max(100)
-      .optional(),
-  })
-  .strict();
-const grant = z.object({ trajectoryId: z.uuid(), joinToken: z.string().trim().min(1).max(4096) });
-const problem = z.object({ error: z.object({ code: z.string() }) });
+export type { Credential } from "../api.js";
 
-/** Safe to serialize as { code } from the host's authenticated grant route. */
-export class TrajectoryGrantError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-    this.name = "TrajectoryGrantError";
-  }
+export interface TrajectoryGrantRequest {
+  /** The capture ID the browser sent. The server checks that it is a UUID. */
+  trajectoryId: string;
+  /** The user ID from your verified session. */
+  appUserId: string;
+  appUserName?: string;
+  learningContainerIds?: string[];
 }
 
-function upstreamError(status: number, body: unknown) {
-  const result = problem.safeParse(body);
-  const code = result.success ? result.data.error.code : undefined;
-  if (status === 409 && (code === "TRAJECTORY_CLOSED" || code === "TRAJECTORY_APP_USER_CONFLICT"))
-    return new TrajectoryGrantError(status, code);
-  if (status === 503 && code === "TRAJECTORIES_ENTITLEMENT_UNAVAILABLE")
-    return new TrajectoryGrantError(status, "ENTITLEMENT_UNAVAILABLE");
+export interface TrajectoryGrant {
+  joinToken: string;
+  realtime: { clientUrl: string; topic: string };
+}
+
+// The codes a host route may pass on to the browser. Anything else becomes CONNECTION_FAILED, so
+// an arbitrary upstream string never reaches a page.
+function upstreamError(status: number, serverCode: string | undefined) {
+  const fail = (code: ConstructorParameters<typeof LearningError>[0]) =>
+    new LearningError(code, { status, retryable: status >= 500 || status === 429 });
+  if (status === 400) return fail("VALIDATION_ERROR");
+  if (
+    status === 409 &&
+    (serverCode === "TRAJECTORY_CLOSED" || serverCode === "TRAJECTORY_APP_USER_CONFLICT")
+  )
+    return fail(serverCode);
+  if (status === 503 && serverCode === "TRAJECTORIES_ENTITLEMENT_UNAVAILABLE")
+    return fail("ENTITLEMENT_UNAVAILABLE");
   if (
     status === 403 &&
-    (code === "TRAJECTORIES_NOT_ENABLED" || code === "MARKETPLACE_LICENSE_REQUIRED")
+    (serverCode === "TRAJECTORIES_NOT_ENABLED" || serverCode === "MARKETPLACE_LICENSE_REQUIRED")
   )
-    return new TrajectoryGrantError(status, code);
-  if (status === 429) return new TrajectoryGrantError(status, "RATE_LIMIT_EXCEEDED");
-  return new TrajectoryGrantError(status, "CONNECTION_FAILED");
+    return fail(serverCode);
+  if (status === 429) return fail("RATE_LIMIT_EXCEEDED");
+  return fail("CONNECTION_FAILED");
 }
-
-export type TrajectoryGrantRequest = z.input<typeof identity>;
 
 /**
- * Mint a one-use grant for a server-verified user. The host supplies the user and any
- * container assignment from its authenticated session, and reads only the capture ID
- * from the browser. appApiUrl is the Intelligence base URL; gatewayUrl is the public
- * Phoenix socket endpoint (including its /client path).
+ * Mint a one-use grant for a server-verified user. The host supplies the user and any container
+ * assignment from its authenticated session, and reads only the capture ID from the browser.
+ * appApiUrl is the Intelligence base URL; gatewayUrl is the public Phoenix socket endpoint
+ * (including its /client path). The errors carry a `status` and `code` that the host route can
+ * return unchanged.
  */
-export function createTrajectoryGrantIssuer(config: {
-  appApiUrl: string;
-  gatewayUrl: string;
-  apiKey: string;
-  fetch?: typeof fetch;
-}) {
-  const base = serverEndpoint(config.appApiUrl, "https:");
+export function createTrajectoryGrantIssuer(config: ApiConfig & { gatewayUrl: string }) {
   const clientUrl = serverEndpoint(config.gatewayUrl, "wss:");
-  if (!base || !clientUrl || !config.apiKey.trim())
-    throw new TrajectoryGrantError(500, "INVALID_CAPTURE_CONFIG");
-  const url = `${base}/api/trajectories/join`;
-  return async (request: TrajectoryGrantRequest, signal?: AbortSignal) => {
-    const payload = identity.safeParse(request);
-    if (!payload.success) throw new TrajectoryGrantError(400, "VALIDATION_ERROR");
-    const deadline = AbortSignal.timeout(15000);
-    const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const result = await Effect.runPromiseExit(
-      Effect.tryPromise({
-        try: async () => {
-          const response = await (config.fetch ?? fetch)(url, {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${config.apiKey}`,
-              "content-type": "application/json",
-              accept: "application/json",
-            },
-            body: JSON.stringify(payload.data),
-            redirect: "error",
-            cache: "no-store",
-            signal: requestSignal,
-          });
-          const json = await readBoundedJson(response, 8192, requestSignal).catch(() => null);
-          if (!response.ok) throw upstreamError(response.status, json);
-          const parsed = grant.safeParse(json);
-          if (!parsed.success || parsed.data.trajectoryId !== payload.data.trajectoryId)
-            throw new TrajectoryGrantError(502, "INVALID_GRANT");
-          return {
-            joinToken: parsed.data.joinToken,
-            realtime: { clientUrl, topic: `trajectory:${payload.data.trajectoryId}` },
-          };
-        },
-        catch: (err) =>
-          err instanceof TrajectoryGrantError
-            ? err
-            : new TrajectoryGrantError(503, "CONNECTION_FAILED"),
-      }),
-    );
-    if (Exit.isFailure(result)) throw Cause.squash(result.cause);
-    return result.value;
+  if (!clientUrl) throw new LearningError("INVALID_CONFIG", { status: 500 });
+  const api = createApi(config);
+  return async (
+    request: TrajectoryGrantRequest,
+    signal?: AbortSignal,
+  ): Promise<TrajectoryGrant> => {
+    const { trajectoryId, appUserId } = request ?? {};
+    if (
+      typeof trajectoryId !== "string" ||
+      !trajectoryId ||
+      typeof appUserId !== "string" ||
+      !appUserId.trim()
+    )
+      throw new LearningError("VALIDATION_ERROR", { status: 400 });
+    const reply = await api
+      .send({
+        method: "POST",
+        path: "/api/trajectories/join",
+        body: JSON.stringify(request),
+        signal,
+      })
+      .catch((error: unknown) => {
+        // The host returns this status and code to its own browser.
+        if (error instanceof LearningError && error.code === "ABORTED") throw error;
+        throw error instanceof LearningError && error.code === "CREDENTIAL_UNAVAILABLE"
+          ? error
+          : new LearningError("CONNECTION_FAILED", { status: 503, retryable: true });
+      });
+    if (!reply.ok) throw upstreamError(reply.status, refusal(reply).serverCode);
+    const body = reply.data as { trajectoryId?: unknown; joinToken?: unknown } | undefined;
+    if (
+      typeof body?.joinToken !== "string" ||
+      body.joinToken.length === 0 ||
+      body.joinToken.length > 4096 ||
+      body.trajectoryId !== trajectoryId
+    )
+      throw new LearningError("INVALID_GRANT", { status: 502 });
+    return {
+      joinToken: body.joinToken,
+      realtime: { clientUrl, topic: `trajectory:${trajectoryId}` },
+    };
   };
 }
+
+export type TrajectoryGrantIssuer = ReturnType<typeof createTrajectoryGrantIssuer>;
