@@ -1,3 +1,5 @@
+import { LearningError } from "../errors.js";
+
 /** Validate a collector event and take a JSON snapshot of its payload. */
 export function parseTrajectoryEvent(input: unknown): {
   type: "CUSTOM";
@@ -6,7 +8,7 @@ export function parseTrajectoryEvent(input: unknown): {
   value: unknown;
 } {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
-    throw new TypeError("Expected a trajectory event object.");
+    throw new LearningError("INVALID_EVENT", { detail: "Expected a trajectory event object." });
   }
 
   const { type, name, timestamp, value } = input as Record<string, unknown>;
@@ -21,17 +23,23 @@ export function parseTrajectoryEvent(input: unknown): {
     timestamp <= 0 ||
     timestamp >= 253_402_300_800_000
   ) {
-    throw new TypeError("Expected a CUSTOM event with a valid name and timestamp.");
+    throw new LearningError("INVALID_EVENT", {
+      detail: "Expected a CUSTOM event with a valid name and timestamp.",
+    });
   }
 
   let json: string | undefined;
   try {
     json = JSON.stringify(value);
   } catch {
-    throw new TypeError("The trajectory event value must be JSON-serializable.");
+    throw new LearningError("INVALID_EVENT", {
+      detail: "The trajectory event value must be JSON-serializable.",
+    });
   }
   if (json === undefined) {
-    throw new TypeError("The trajectory event value must be JSON-serializable.");
+    throw new LearningError("INVALID_EVENT", {
+      detail: "The trajectory event value must be JSON-serializable.",
+    });
   }
 
   return { type, name, timestamp, value: JSON.parse(json) as unknown };

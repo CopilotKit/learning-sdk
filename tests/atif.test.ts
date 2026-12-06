@@ -67,6 +67,17 @@ function cuaArchive(trajectory = fixture()) {
 }
 
 describe("ATIF v1.8 exchange", () => {
+  it("raises one typed error, never a TypeError, for every kind of invalid input", () => {
+    const refusals = [
+      () => parseAtifTrajectory({ ...fixture(), schema_version: "ATIF-v1.7" }),
+      () => parseAtifBundle({}),
+      () => ingestAtif(encoder.encode("not json")),
+      () => ingestAtif(Uint8Array.from([0x50, 0x4b, 1, 2, 3])),
+    ];
+    for (const refuse of refusals)
+      expect(refuse).toThrowError(expect.objectContaining({ code: "INVALID_ATIF" }));
+  });
+
   it("round-trips a Cua Bench-shaped run and its separate verifier result", () => {
     const imported = ingestAtif(cuaArchive());
     expect(imported.trajectory).toEqual(fixture());

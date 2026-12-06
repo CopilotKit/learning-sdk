@@ -1,4 +1,8 @@
 import { z } from "zod";
+import { LearningError } from "../errors.js";
+import type { AtifBundle, AtifReceipt, AtifTrajectory } from "./types.js";
+
+export const invalidAtif = (detail: string) => new LearningError("INVALID_ATIF", { detail });
 
 export const ATIF_MAX_INPUT_BYTES = 25 * 1024 * 1024;
 export const ATIF_MAX_MEDIA = 128;
@@ -94,10 +98,7 @@ const AudioPart = z.strictObject({
 });
 
 const ContentPart = z.discriminatedUnion("type", [TextPart, ImagePart, AudioPart]);
-export type AtifContentPart = z.infer<typeof ContentPart>;
-export type AtifMediaType =
-  | (typeof ImageMediaType.options)[number]
-  | (typeof AudioMediaType.options)[number];
+type InferredContentPart = z.infer<typeof ContentPart>;
 
 const message = z.union([text, z.array(ContentPart).max(maxItems)]);
 const ToolCall = z.strictObject({
@@ -149,7 +150,7 @@ const Step = z.strictObject({
   llm_call_count: count.nullish(),
   extra: extra.nullish(),
 });
-export type AtifStep = z.infer<typeof Step>;
+type InferredStep = z.infer<typeof Step>;
 
 const Agent = z.strictObject({
   name: identifier,
@@ -177,11 +178,11 @@ const TrajectoryFields = z.strictObject({
   final_metrics: FinalMetrics.nullish(),
   extra: extra.nullish(),
 });
-export type AtifTrajectory = z.infer<typeof TrajectoryFields> & {
-  subagent_trajectories?: AtifTrajectory[] | null | undefined;
+type InferredTrajectory = z.infer<typeof TrajectoryFields> & {
+  subagent_trajectories?: InferredTrajectory[] | null | undefined;
 };
 
-function trajectorySchema(depth: number): z.ZodType<AtifTrajectory> {
+function trajectorySchema(depth: number): z.ZodType<InferredTrajectory> {
   // A finite schema gives both the runtime validator and OpenAPI a bounded shape.
   const nested =
     depth === 0 ? z.array(z.never()).max(0) : z.array(trajectorySchema(depth - 1)).max(32);
@@ -298,7 +299,7 @@ export const AtifReceiptSchema = z.strictObject({
     .max(maxItems)
     .optional(),
 });
-export type AtifReceipt = z.infer<typeof AtifReceiptSchema>;
+type InferredReceipt = z.infer<typeof AtifReceiptSchema>;
 
 export const AtifBundleSchema = z
   .strictObject({
@@ -320,4 +321,15 @@ export const AtifBundleSchema = z
       mapped.add(id);
     }
   });
-export type AtifBundle = z.infer<typeof AtifBundleSchema>;
+type InferredBundle = z.infer<typeof AtifBundleSchema>;
+
+// The public types are written out in types.ts. These checks fail the build if the validator and
+// the published types ever disagree.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+export const typesMatchValidator: [
+  Same<InferredContentPart, import("./types.js").AtifContentPart>,
+  Same<InferredStep, import("./types.js").AtifStep>,
+  Same<InferredTrajectory, AtifTrajectory>,
+  Same<InferredReceipt, AtifReceipt>,
+  Same<InferredBundle, AtifBundle>,
+] = [true, true, true, true, true];

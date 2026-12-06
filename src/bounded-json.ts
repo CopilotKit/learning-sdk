@@ -1,22 +1,9 @@
-export type BoundedJsonFailure =
-  | "empty"
-  | "too_large"
-  | "invalid_utf8"
-  | "invalid_json"
-  | "aborted";
-
-/** Why a bounded read refused a body. It never carries the body. */
-export class BoundedJsonError extends Error {
-  constructor(readonly reason: BoundedJsonFailure) {
-    super(`The response body was refused: ${reason}.`);
-    this.name = "BoundedJsonError";
-  }
-}
+import { LearningError } from "./errors.js";
 
 /**
  * Reads a response body as JSON. It reads at most `limit` bytes and decodes strict UTF-8, so a
  * huge or malformed body is refused, not truncated or replaced. An abort of `signal` stops the
- * read. The body is always released. The one bounded reader for the SDK and the app.
+ * read. The body is always released. Exported so that the private client libraries share this reader instead of copying it.
  */
 export async function readBoundedJson(
   response: Response,
@@ -32,7 +19,7 @@ export async function readBoundedBytes(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const reader = response.body?.getReader();
-  if (!reader) throw new BoundedJsonError("empty");
+  if (!reader) throw new LearningError("INVALID_RESPONSE");
   const cancel = () => {
     void reader.cancel().catch(() => {});
   };
@@ -41,14 +28,14 @@ export async function readBoundedBytes(
   let size = 0;
   try {
     for (;;) {
-      if (signal?.aborted) throw new BoundedJsonError("aborted");
+      if (signal?.aborted) throw new LearningError("ABORTED");
       const item = await reader.read();
       if (item.done) break;
       size += item.value.byteLength;
-      if (size > limit) throw new BoundedJsonError("too_large");
+      if (size > limit) throw new LearningError("RESPONSE_TOO_LARGE");
       chunks.push(item.value);
     }
-    if (signal?.aborted) throw new BoundedJsonError("aborted");
+    if (signal?.aborted) throw new LearningError("ABORTED");
   } finally {
     signal?.removeEventListener("abort", cancel);
     await reader.cancel().catch(() => {});
@@ -68,11 +55,11 @@ export function parseBoundedJson(bytes: Uint8Array): unknown {
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    throw new BoundedJsonError("invalid_utf8");
+    throw new LearningError("INVALID_RESPONSE");
   }
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new BoundedJsonError("invalid_json");
+    throw new LearningError("INVALID_RESPONSE");
   }
 }

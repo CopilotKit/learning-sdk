@@ -1,15 +1,10 @@
-import { createCapture } from "./client.js";
-import type { CaptureOptions } from "./machine.js";
+import { type CaptureOptions, createCapture } from "./client.js";
 import { type CaptureGrantOptions, fetchCaptureGrant } from "./transport.js";
 
+export { LearningError, type LearningErrorCode } from "../errors.js";
 export type { CollectorBatch } from "./batch.js";
-export type { CaptureFinish, TrajectoryCapture } from "./client.js";
-export {
-  type CaptureGrant,
-  type CaptureGrantOptions,
-  CaptureTransportError,
-  fetchCaptureGrant,
-} from "./transport.js";
+export type { CaptureFinish, CaptureOptions, TrajectoryCapture } from "./client.js";
+export { type CaptureGrant, type CaptureGrantOptions, fetchCaptureGrant } from "./transport.js";
 export type TrajectoryCaptureOptions =
   | CaptureOptions
   | (CaptureGrantOptions & { trajectoryId?: string });

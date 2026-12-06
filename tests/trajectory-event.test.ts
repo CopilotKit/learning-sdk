@@ -27,6 +27,8 @@ describe("parseTrajectoryEvent", () => {
     { ...event, value: undefined },
     { ...event, value: 1n },
   ])("rejects invalid capture input %#", (input) => {
-    expect(() => parseTrajectoryEvent(input)).toThrow(TypeError);
+    expect(() => parseTrajectoryEvent(input)).toThrowError(
+      expect.objectContaining({ code: "INVALID_EVENT" }),
+    );
   });
 });

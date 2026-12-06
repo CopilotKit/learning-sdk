@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { expect, it, vi } from "vitest";
-import { createEvidenceSubmitter } from "../src/evidence/server";
+import { createEvidenceClient } from "../src/evidence/server";
 
 const config = {
   appApiUrl: "https://app.example",
@@ -13,7 +13,7 @@ const batch = {
   sourceId: "importer",
   batchId: "attempt:1",
   trajectoryId: "session:1",
-  appUserId: "verified-user",
+  endUserId: "verified-user",
   format: "ag-ui" as const,
   content: '[{"type":"CUSTOM","name":"checkout.finished"}]',
 };
@@ -31,7 +31,7 @@ it("submits verified scope and stable bytes over authenticated HTTP, including a
     .fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json(receipt, { status: 201 }))
     .mockResolvedValueOnce(Response.json(receipt));
-  const submit = createEvidenceSubmitter({ ...config, fetch: fetcher });
+  const { submit } = createEvidenceClient({ ...config, fetch: fetcher });
   expect(await submit(batch)).toEqual(receipt);
   expect(await submit(batch)).toEqual(receipt);
   for (const [url, init] of fetcher.mock.calls) {
@@ -55,7 +55,7 @@ it("rejects mismatched receipts and conflicting replays without exposing respons
         { status: 409 },
       ),
     );
-  const submit = createEvidenceSubmitter({ ...config, fetch: fetcher });
+  const { submit } = createEvidenceClient({ ...config, fetch: fetcher });
   await expect(submit(batch)).rejects.toMatchObject({ code: "INVALID_RECEIPT" });
   await expect(submit(batch)).rejects.toMatchObject({
     code: "IDEMPOTENCY_KEY_CONFLICT",
@@ -64,30 +64,36 @@ it("rejects mismatched receipts and conflicting replays without exposing respons
   });
 });
 
-it("refuses a path traversal and oversized UTF-8 content before a request", async () => {
+it("refuses unusable content and batch IDs before a request, and keeps a source ID to one path segment", async () => {
   const fetcher = vi.fn<typeof fetch>();
-  const submit = createEvidenceSubmitter({ ...config, fetch: fetcher });
+  const { submit } = createEvidenceClient({ ...config, fetch: fetcher });
   for (const invalid of [
-    { ...batch, sourceId: "../private" },
     { ...batch, content: "é".repeat(524289) },
+    { ...batch, batchId: "not\nascii" },
+    { ...batch, batchId: "x".repeat(129) },
+    { ...batch, content: "" },
   ])
-    await expect(submit(invalid)).rejects.toMatchObject({ code: "INVALID_BATCH" });
+    await expect(submit(invalid)).rejects.toMatchObject({ code: "INVALID_REQUEST", status: 400 });
   expect(fetcher).not.toHaveBeenCalled();
+  // A source ID is one path segment, whatever it contains.
+  fetcher.mockResolvedValue(Response.json({ ...receipt, sourceId: "../private" }));
+  await submit({ ...batch, sourceId: "../private" });
+  expect(String(fetcher.mock.calls[0]?.[0])).toContain("/sources/..%2Fprivate/batches");
 });
 
 it("refuses unpaired surrogate text before claiming a digest of UTF-8 bytes", async () => {
   const fetcher = vi.fn<typeof fetch>();
-  const submit = createEvidenceSubmitter({ ...config, fetch: fetcher });
+  const { submit } = createEvidenceClient({ ...config, fetch: fetcher });
   await expect(submit({ ...batch, content: "\ud800" })).rejects.toMatchObject({
-    code: "INVALID_BATCH",
+    code: "INVALID_REQUEST",
   });
   expect(fetcher).not.toHaveBeenCalled();
 });
 
-it("uses the same scope and subject limits as Source Ingest", async () => {
-  const organizationId = "é".repeat(200);
+it("requires the organization and Project, and encodes both into the path", async () => {
+  const organizationId = "é org/1";
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(receipt));
-  const submit = createEvidenceSubmitter({
+  const { submit } = createEvidenceClient({
     ...config,
     organizationId,
     projectId: "2147483647",
@@ -97,14 +103,12 @@ it("uses the same scope and subject limits as Source Ingest", async () => {
   expect(String(fetcher.mock.calls[0]?.[0])).toContain(
     `/organizations/${encodeURIComponent(organizationId)}/projects/2147483647/`,
   );
-  for (const projectId of ["proj", "0", "01", "2147483648"])
-    expect(() => createEvidenceSubmitter({ ...config, projectId })).toThrow(
-      "INVALID_SUBMISSION_CONFIG",
-    );
-  await expect(submit({ ...batch, appUserId: "bad\u0085user" })).rejects.toMatchObject({
-    code: "INVALID_BATCH",
-  });
-  expect(fetcher).toHaveBeenCalledTimes(1);
+  for (const projectId of ["proj", "0", "01", ""])
+    expect(() => createEvidenceClient({ ...config, projectId })).toThrow("INVALID_CONFIG");
+  expect(() => createEvidenceClient({ ...config, organizationId: "" })).toThrow("INVALID_CONFIG");
+  expect(() => createEvidenceClient({ ...config, appApiUrl: "http://app.example" })).toThrow(
+    "INVALID_CONFIG",
+  );
 });
 
 it("accepts the sealed trajectory count past one file's 4096-event limit and replays each revision", async () => {
@@ -136,7 +140,7 @@ it("accepts the sealed trajectory count past one file's 4096-event limit and rep
     [second, 200],
   ] as const)
     fetcher.mockResolvedValueOnce(Response.json(reply, { status }));
-  const submit = createEvidenceSubmitter({ ...config, fetch: fetcher });
+  const { submit } = createEvidenceClient({ ...config, fetch: fetcher });
   expect(await submit(full)).toEqual(first);
   expect(await submit(more)).toEqual(second);
   expect(await submit(full)).toEqual(first);
@@ -178,9 +182,10 @@ async function loopback(fault: Fault | "stall") {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing local port");
-  const submit = createEvidenceSubmitter({
+  const { submit } = createEvidenceClient({
     ...config,
     appApiUrl: `http://127.0.0.1:${address.port}`,
+    timeoutMs: fault === "deadline" ? 150 : undefined,
   });
   const close = async () => {
     server.closeAllConnections();
@@ -191,22 +196,13 @@ async function loopback(fault: Fault | "stall") {
 
 it.each([
   ["connection lost", "CONNECTION_FAILED", 503],
-  ["temporary 503", "SUBMISSION_REFUSED", 503],
-  ["deadline", "CONNECTION_FAILED", 503],
+  ["temporary 503", "REQUEST_REFUSED", 503],
+  ["deadline", "TIMEOUT", 504],
   ["cut-off success", "RECEIPT_UNCONFIRMED", 502],
   ["empty success", "RECEIPT_UNCONFIRMED", 502],
 ] as const)(
   "recovers the same receipt after %s over loopback HTTP",
   async (fault, code, status) => {
-    // Shorten only the first request's 15 s deadline, so the retry runs with the real one.
-    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
-    let deadlines = 0;
-    const deadline =
-      fault === "deadline"
-        ? vi
-            .spyOn(AbortSignal, "timeout")
-            .mockImplementation((ms) => nativeTimeout(deadlines++ === 0 ? 150 : ms))
-        : undefined;
     const server = await loopback(fault);
     try {
       await expect(server.submit(batch)).rejects.toMatchObject({
@@ -220,7 +216,6 @@ it.each([
       await expect(server.submit(batch)).resolves.toEqual(receipt);
       expect(server.seen).toEqual([server.seen[0], server.seen[0]]);
     } finally {
-      deadline?.mockRestore();
       await server.close();
     }
   },
@@ -239,26 +234,26 @@ it("adds bounded server metadata and preserves existing refusal codes", async ()
     .mockResolvedValueOnce(Response.json({ code: "VALIDATION_FAILED" }, { status: 400 }))
     .mockResolvedValueOnce(Response.json({ ...receipt, eventCount: 0 }))
     .mockResolvedValueOnce(new Response("<html>ok</html>", { status: 200 }));
-  const submit = createEvidenceSubmitter({ ...config, fetch: fetcher });
+  const { submit } = createEvidenceClient({ ...config, fetch: fetcher });
   await expect(submit(batch)).rejects.toMatchObject({
-    code: "SUBMISSION_REFUSED",
+    code: "REQUEST_REFUSED",
     status: 403,
     serverCode: "SOURCE_REVOKED",
     retryable: false,
   });
   await expect(submit(batch)).rejects.toMatchObject({
-    code: "SUBMISSION_REFUSED",
+    code: "REQUEST_REFUSED",
     status: 429,
     serverCode: undefined,
     retryable: true,
   });
   await expect(submit(batch)).rejects.toMatchObject({
-    code: "SUBMISSION_REFUSED",
+    code: "REQUEST_REFUSED",
     serverCode: "LEARNING_DELIVERY_UNAVAILABLE",
     retryable: false,
   });
   await expect(submit(batch)).rejects.toMatchObject({
-    code: "SUBMISSION_REFUSED",
+    code: "REQUEST_REFUSED",
     serverCode: "VALIDATION_FAILED",
     retryable: false,
   });
@@ -269,7 +264,7 @@ it("adds bounded server metadata and preserves existing refusal codes", async ()
 
 it("reports the caller's own cancellation as ABORTED, never as a connection failure", async () => {
   const fetcher = vi.fn<typeof fetch>();
-  const submit = createEvidenceSubmitter({ ...config, fetch: fetcher });
+  const { submit } = createEvidenceClient({ ...config, fetch: fetcher });
   const canceled = new AbortController();
   const reason = new Error("caller stopped");
   canceled.abort(reason);
@@ -299,10 +294,202 @@ it("reports cancellation while reading a successful reply as ABORTED", async () 
   const fetcher = vi
     .fn<typeof fetch>()
     .mockResolvedValue(new Response(new ReadableStream<Uint8Array>(), { status: 201 }));
-  const submit = createEvidenceSubmitter({ ...config, fetch: fetcher });
+  const { submit } = createEvidenceClient({ ...config, fetch: fetcher });
   const pending = new AbortController();
   const result = submit(batch, pending.signal);
   await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
   pending.abort();
   await expect(result).rejects.toMatchObject({ code: "ABORTED", status: 499, retryable: false });
+});
+
+it("sends the batch ID as the Idempotency-Key so a retry after a lost reply is recognized", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(receipt));
+  const { submit } = createEvidenceClient({ ...config, fetch: fetcher });
+  await submit(batch);
+  expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get("idempotency-key")).toBe(
+    batch.batchId,
+  );
+});
+
+it("asks a token provider on every request, so a signed-in session can refresh its token", async () => {
+  const tokens = ["a", "b"];
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(receipt));
+  const { submit } = createEvidenceClient({
+    ...config,
+    apiKey: async () => tokens.shift() ?? "",
+    fetch: fetcher,
+  });
+  await submit(batch);
+  await submit(batch);
+  const auth = fetcher.mock.calls.map(([, init]) =>
+    new Headers(init?.headers).get("authorization"),
+  );
+  expect(auth).toEqual(["Bearer a", "Bearer b"]);
+  // An empty or failing provider never reaches the network.
+  await expect(submit(batch)).rejects.toMatchObject({ code: "CREDENTIAL_UNAVAILABLE" });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  const failing = createEvidenceClient({
+    ...config,
+    apiKey: () => {
+      throw new Error("session expired");
+    },
+    fetch: fetcher,
+  });
+  await expect(failing.submit(batch)).rejects.toMatchObject({ code: "CREDENTIAL_UNAVAILABLE" });
+  expect(() => createEvidenceClient({ ...config, apiKey: "bad key\n" })).toThrow("INVALID_CONFIG");
+});
+
+const where = (fetcher: ReturnType<typeof vi.fn<typeof fetch>>, call = 0) => {
+  const [url, init] = fetcher.mock.calls[call] ?? [];
+  return { url: new URL(String(url)), method: init?.method, init };
+};
+const evidence = "/api/v2/organizations/my-org/projects/42/learning-evidence";
+const locator = { sourceId: "importer", trajectoryId: "session:1", revisionId: "revision-1" };
+const summary = {
+  batchId: "attempt:1",
+  sourceId: "importer",
+  trajectoryId: "session:1",
+  revisionId: "revision-1",
+  eventCount: 2,
+  sha256: receipt.sha256,
+  rangeStart: 0,
+  cutoff: "2026-01-01T00:00:00.000Z",
+  gaps: [],
+  format: "ag-ui",
+  converterVersion: "1",
+};
+
+it("lists revisions for a Trajectory and follows the cursor to the end", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ items: [], nextCursor: "c1" }))
+    .mockResolvedValueOnce(Response.json({ items: [summary], nextCursor: null }));
+  const client = createEvidenceClient({ ...config, fetch: fetcher });
+  const first = await client.listRevisions({ trajectoryId: "session:1", limit: 1 });
+  // An empty page is not the end.
+  expect(first).toEqual({ items: [], nextCursor: "c1" });
+  const second = await client.listRevisions({
+    trajectoryId: "session:1",
+    cursor: first.nextCursor ?? "",
+  });
+  expect(second.items).toEqual([summary]);
+  const one = where(fetcher, 0);
+  expect(one.method).toBe("GET");
+  expect(one.url.pathname).toBe(`${evidence}/revisions`);
+  expect(Object.fromEntries(one.url.searchParams)).toEqual({
+    trajectoryId: "session:1",
+    limit: "1",
+  });
+  expect(where(fetcher, 1).url.searchParams.get("cursor")).toBe("c1");
+});
+
+it("reads a manifest with its ranges, a page of events and one event by its native ID", async () => {
+  const event = { id: "evt/1", event: { type: "CUSTOM", name: "checkout.finished" } };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json({
+        ...summary,
+        ranges: { items: [{ ...summary, sequence: 1 }], nextCursor: "r2" },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ items: [event], nextCursor: null }))
+    .mockResolvedValueOnce(Response.json({ offset: 0, ...event }));
+  const client = createEvidenceClient({ ...config, fetch: fetcher });
+  const manifest = await client.readRevision(locator);
+  expect(manifest.ranges.nextCursor).toBe("r2");
+  expect(where(fetcher, 0).url.pathname).toBe(
+    `${evidence}/sources/importer/trajectories/session%3A1/revisions/revision-1`,
+  );
+  expect((await client.readEvents(locator, { limit: 100 })).items).toEqual([event]);
+  expect(where(fetcher, 1).url.pathname).toMatch(/\/revisions\/revision-1\/events$/);
+  expect(await client.readEvent(locator, "evt/1")).toMatchObject({ offset: 0, id: "evt/1" });
+  expect(where(fetcher, 2).url.searchParams.get("eventId")).toBe("evt/1");
+});
+
+it("lists sources and reads one source's health", async () => {
+  const health = {
+    sourceId: "importer",
+    access: "granted",
+    lastSealedAt: null,
+    lastStagedAt: null,
+    pendingBatches: 0,
+    knownGaps: 0,
+    ownership: "project",
+    contributorAccess: "granted",
+    operatorAccess: "granted",
+    canManage: true,
+    actions: {
+      withdrawConsent: true,
+      grantConsent: false,
+      disableOperator: true,
+      enableOperator: false,
+    },
+  };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ items: [health], nextCursor: null }))
+    .mockResolvedValueOnce(Response.json(health));
+  const client = createEvidenceClient({ ...config, fetch: fetcher });
+  expect((await client.listSources()).items).toEqual([health]);
+  expect(await client.readSourceHealth("importer")).toEqual(health);
+  expect(where(fetcher, 1).url.pathname).toBe(`${evidence}/sources/importer/health`);
+});
+
+it("refuses a malformed read reply and a refused read with the server's code", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ items: "nope", nextCursor: null }))
+    .mockResolvedValueOnce(Response.json({ code: "SOURCE_NOT_FOUND" }, { status: 404 }));
+  const client = createEvidenceClient({ ...config, fetch: fetcher });
+  await expect(client.listSources()).rejects.toMatchObject({
+    code: "INVALID_RESPONSE",
+    status: 502,
+  });
+  await expect(client.readSourceHealth("missing")).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 404,
+    serverCode: "SOURCE_NOT_FOUND",
+    retryable: false,
+  });
+});
+
+it("authorizes a source and records or withdraws the contributor's consent", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => new Response(null, { status: 204 }));
+  const client = createEvidenceClient({ ...config, fetch: fetcher });
+  await client.setSourceAccess("importer", { access: "granted", authority: "operator" });
+  await client.grantConsent("importer");
+  await client.withdrawConsent("importer");
+  const sent = [0, 1, 2].map((call) => {
+    const { url, method, init } = where(fetcher, call);
+    return [method, url.pathname, JSON.parse(String(init?.body))];
+  });
+  const path = `${evidence}/sources/importer`;
+  expect(sent).toEqual([
+    ["PUT", path, { access: "granted", authority: "operator" }],
+    ["PUT", path, { access: "granted", authority: "contributor" }],
+    ["PUT", path, { access: "revoked", authority: "contributor" }],
+  ]);
+  fetcher.mockResolvedValueOnce(Response.json({ code: "FORBIDDEN" }, { status: 403 }));
+  await expect(client.grantConsent("importer")).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 403,
+  });
+});
+
+it("erases an end user with the same credential that submitted their data", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => new Response(null, { status: 204 }));
+  const client = createEvidenceClient({ ...config, fetch: fetcher });
+  await client.eraseSubject("user/with space@example.com");
+  const { url, method, init } = where(fetcher);
+  expect(method).toBe("DELETE");
+  expect(url.pathname).toBe(
+    `${evidence}/subjects/${encodeURIComponent("user/with space@example.com")}`,
+  );
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-project-key");
+  await expect(client.eraseSubject("")).rejects.toMatchObject({ code: "INVALID_REQUEST" });
 });

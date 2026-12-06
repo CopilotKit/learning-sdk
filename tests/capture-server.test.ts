@@ -72,5 +72,39 @@ it("refuses an absent identity before contacting Intelligence", async () => {
 it("returns a safe configuration error for a malformed endpoint", () => {
   expect(() =>
     createTrajectoryGrantIssuer({ ...config, appApiUrl: "bad private configuration" }),
-  ).toThrowError(expect.objectContaining({ code: "INVALID_CAPTURE_CONFIG" }));
+  ).toThrowError(expect.objectContaining({ code: "INVALID_CONFIG" }));
+});
+
+it("asks a token provider for the credential on every request, so a session can refresh", async () => {
+  const tokens = ["first-token", "second-token"];
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => Response.json({ trajectoryId: id, joinToken: "single-use" }));
+  const issue = createTrajectoryGrantIssuer({
+    ...config,
+    apiKey: async () => tokens.shift() ?? "",
+    fetch: fetcher,
+  });
+  await issue(source);
+  await issue(source);
+  expect(
+    fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization")),
+  ).toEqual(["Bearer first-token", "Bearer second-token"]);
+  await expect(issue(source)).rejects.toMatchObject({ code: "CREDENTIAL_UNAVAILABLE" });
+});
+
+it("abandons a request after the configured timeout and reports a retryable failure", async () => {
+  const issue = createTrajectoryGrantIssuer({
+    ...config,
+    timeoutMs: 20,
+    fetch: (_url, init) =>
+      new Promise((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+      ),
+  });
+  await expect(issue(source)).rejects.toMatchObject({
+    status: 503,
+    code: "CONNECTION_FAILED",
+    retryable: true,
+  });
 });
