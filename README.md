@@ -42,6 +42,8 @@ console.log(result.trajectoryId, result.status);
 
 `sealed` means the gateway acknowledged finish. A legacy gateway without finish support reports `stopped`. A lost acknowledgement can leave persistence uncertain. The SDK tracks known drops and retries an unacknowledged batch with its original ID after reconnect. A page that closes before acknowledgement relies on the gateway reconnect timeout. To attach an existing collector, call `createEventSink()` on each `onJoined` notification and flush the collector before `finish()`.
 
+After a dropped connection, the SDK reconnects to the same Trajectory by itself. The waits between attempts grow to 1, 2, 4, 8 and then at most 10 seconds, and each wait is randomized within the upper half of that range. After seven failed attempts in a row, the capture pauses. `emit()` then returns `false`. A waiting `start()` rejects with `PERSISTENCE_UNKNOWN` if a sent batch has no acknowledgement, or with the last connection error otherwise. Call `start()` to resume the same Trajectory with a new set of attempts. The SDK resends an unacknowledged batch with its original ID. A connection that stays up for 30 seconds resets the attempt count. A pending `finish()` keeps reconnecting until its 30-second wait for the rejoin ends.
+
 ## Validate or exchange evidence
 
 ```ts
