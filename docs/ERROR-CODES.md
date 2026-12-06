@@ -16,7 +16,7 @@ Python raises the codes marked "Python" in the last column. The capture client e
 | `code` | Retryable | Meaning | Python |
 | --- | --- | --- | --- |
 | `INVALID_CONFIG` | no | A client was built with an unsafe URL, an invalid organization or Project ID, a bad credential, or a bad timeout. | yes |
-| `INVALID_REQUEST` | no | The SDK refused the arguments before sending: a missing field, content over 1 MiB, or a batch ID that is not 1 to 128 visible ASCII characters. A host route also passes on Intelligence's own `INVALID_REQUEST` for a grant. | yes |
+| `INVALID_REQUEST` | no | The SDK refused the arguments before sending: a missing field, content over 1 MiB, a batch ID or `idempotencyKey` that is not 1 to 128 visible ASCII characters, or a metrics `start` or `end` that is not a time. A host route also passes on Intelligence's own `INVALID_REQUEST` for a grant. | yes |
 | `INVALID_EVENT` | no | `parseTrajectoryEvent` or `emit` refused an event, including an object value with a `seq` key. | no |
 | `INVALID_ATIF` | no | The ATIF codec refused a document, bundle or archive. | no |
 | `CREDENTIAL_UNAVAILABLE` | no | The token provider threw or returned an empty or malformed token. No request was sent. | yes |
@@ -44,8 +44,8 @@ Python raises the codes marked "Python" in the last column. The capture client e
 
 | `code` | Retryable | Meaning | Python |
 | --- | --- | --- | --- |
-| `REQUEST_REFUSED` | from the server | The server refused the request. `status` is its HTTP status and `serverCode` its error code. Without the server's own flag, only 408, 429 and 5xx replies are retryable. | yes |
-| `IDEMPOTENCY_KEY_CONFLICT` | no | The server accepted this batch ID earlier with different content or metadata. | yes |
+| `REQUEST_REFUSED` | from the server | The server refused the request. `status` is its HTTP status and `serverCode` its error code. Without the server's own flag, only 408, 429 and 5xx replies are retryable. A Project key gets `403` today from subject erasure and from the Learning output reads ([server gaps](SERVER-CONTRACT.md)). | yes |
+| `IDEMPOTENCY_KEY_CONFLICT` | no | The server accepted this batch ID (or this erasure `idempotencyKey`) earlier with different content or metadata. | yes |
 
 ## Capture grants
 

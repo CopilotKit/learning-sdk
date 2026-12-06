@@ -77,18 +77,20 @@ evidence.withdraw_consent("checkout")  # applies to later evidence and derived r
 ```python
 page = evidence.list_revisions(trajectory_id="session-42")
 at = dict(source_id="checkout", trajectory_id="session-42", revision_id=receipt["revisionId"])
-manifest = evidence.read_revision(**at)        # with its producing ranges
+manifest = evidence.read_revision(**at)        # summary, and "items" are its ranges
 events = evidence.read_events(**at, limit=50)  # sealed events, {"id", "event"}
 event = evidence.read_event(**at, event_id=events["items"][0]["id"])
 sources = evidence.list_sources()
 health = evidence.read_source_health("checkout")
 ```
 
-**Erase.** Honor a user's deletion request with the same credential that uploaded the data. A repeat request keeps the first erasure time.
+**Erase.** Honor a user's deletion request.
 
 ```python
-evidence.erase_subject(session.user_id)
+evidence.erase_subject(session.user_id, idempotency_key="erase-user-9")
 ```
+
+The call carries an `Idempotency-Key`. Pass your own to retry after an uncertain failure, or let the SDK send a random one. A repeat request keeps the first erasure time. The server does not accept a Project key for erasure yet, so give `api_key` a function that returns a user, CLI or federated token with `learning-evidence:delete` ([server gaps](../docs/SERVER-CONTRACT.md)).
 
 ### Handle errors and retries
 
@@ -96,4 +98,26 @@ evidence.erase_subject(session.user_id)
 
 The Python package raises these codes: `INVALID_CONFIG`, `INVALID_REQUEST`, `CREDENTIAL_UNAVAILABLE`, `TIMEOUT`, `CONNECTION_FAILED`, `INVALID_RESPONSE`, `INVALID_RECEIPT`, `INVALID_GRANT`, `RESPONSE_TOO_LARGE`, `RECEIPT_UNCONFIRMED`, `REQUEST_REFUSED`, `IDEMPOTENCY_KEY_CONFLICT` and the grant codes in the [list](../docs/ERROR-CODES.md). `learning_sdk.LEARNING_ERROR_CODES` holds them all.
 
-There is no event validator here: the server validates events and fields. Reads of Learning output wait for the platform's generic API.
+There is no event validator here: the server validates events and fields.
+
+## Read what Learning found
+
+`LearningClient` reads a Project's Workflows, Insights, Skills, Project Graph and Trajectories. Every method is a GET. There are no Recording reads.
+
+```python
+from learning_sdk import LearningClient, paginate
+
+learning = LearningClient(
+    app_api_url=config.intelligence_url, organization_id=config.organization_id,
+    project_id=config.project_id, api_key=lambda: session.get_token(),
+)
+for workflow in paginate(learning.list_workflows, limit=50):
+    print(workflow["workflowId"], workflow["acceptance"])
+insights = learning.list_insights("checkout")["items"]
+metrics = learning.read_metrics("checkout", start="2026-01-01T00:00:00Z")
+skill = learning.read_skill_draft("checkout")  # files, filesDigest
+graph = learning.read_project_graph(limit=100)  # pin later pages with graph["revision"]
+trajectories = learning.list_trajectories(closed=True)
+```
+
+Lists return `{"items", "nextCursor"}`. A few lists name their array differently on the wire (`citations`, `entries`, `records`, and the manifest's `ranges`). The SDK always returns it as `items`. The server accepts a user, CLI or federated token for these reads, not a Project key, so give `api_key` a token provider ([server gaps](../docs/SERVER-CONTRACT.md)).

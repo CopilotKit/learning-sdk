@@ -108,20 +108,20 @@ await evidence.withdrawConsent("checkout"); // applies to later evidence and der
 ```ts
 const { items } = await evidence.listRevisions({ trajectoryId: "session-42" });
 const at = { sourceId: "checkout", trajectoryId: "session-42", revisionId: receipt.revisionId };
-const manifest = await evidence.readRevision(at);         // with its producing ranges
+const manifest = await evidence.readRevision(at);         // summary, and `items` are its ranges
 const page = await evidence.readEvents(at, { limit: 50 }); // sealed events, { id, event }
 const one = await evidence.readEvent(at, page.items[0]?.id ?? ""); // by native event ID
 const sources = await evidence.listSources();
 const health = await evidence.readSourceHealth("checkout");
 ```
 
-**Erase.** Honor a user's deletion request with the same credential that uploaded the data.
+**Erase.** Honor a user's deletion request.
 
 ```ts
-await evidence.eraseSubject(verifiedSession.userId);
+await evidence.eraseSubject(verifiedSession.userId, { idempotencyKey: "erase-user-9" });
 ```
 
-A repeat request keeps the first erasure time. With a Project key, erasure covers what the Project's sources submitted for that end user.
+The call carries an `Idempotency-Key`. Pass your own to retry after an uncertain failure, or let the SDK send a random one. A repeat request keeps the first erasure time. The server does not accept a Project key for erasure yet, so use a token provider for a user, CLI or federated token with `learning-evidence:delete` ([server gaps](docs/SERVER-CONTRACT.md)).
 
 **Credentials.** `apiKey` is a Project key, or a function that returns the current token, so a signed-in session or a federated token can refresh: `apiKey: async () => await session.getToken()`. The function runs on every request. `timeoutMs` sets the request deadline (15 seconds by default).
 
@@ -129,15 +129,35 @@ A repeat request keeps the first erasure time. With a Project key, erasure cover
 
 Every method throws `LearningError`. Its message is the code, plus fixed detail for a local check. It never contains the response body or the key. Retry only when `error.retryable` is `true`. Send the same batch ID and the exact same content: the server returns the original receipt for a replay. A new batch ID can store the file twice. Wait between attempts, and stop after a few. `error.serverCode` holds the server's own plain uppercase code, such as `SOURCE_REVOKED`. Each code is in the [error code list](docs/ERROR-CODES.md).
 
-## Not yet covered
+## Read what Learning found
 
-Reads of Learning output (Workflows, Insights, Skills, the Project Graph and Trajectories) wait for the platform's generic API. Native Recording capture stays in Desktop.
+`createLearningClient` reads a Project's Workflows, Insights, Skills, Project Graph and Trajectories. Every method is a GET. Recordings are never exposed.
+
+```ts
+import { createLearningClient, paginate } from "learning-sdk/learning/server";
+
+const learning = createLearningClient({
+  appApiUrl: config.intelligenceUrl, organizationId: config.organizationId,
+  projectId: config.projectId, apiKey: async () => await session.getToken(),
+});
+for await (const workflow of paginate((page) => learning.listWorkflows(page), { limit: 50 }))
+  console.log(workflow.workflowId, workflow.acceptance);
+const { items: insights } = await learning.listInsights("checkout");
+const metrics = await learning.readMetrics("checkout", { start: "2026-01-01T00:00:00Z" });
+const skill = await learning.readSkillDraft("checkout");           // { files, filesDigest }
+const graph = await learning.readProjectGraph({ limit: 100 });      // pin later pages with graph.revision
+const trajectories = await learning.listTrajectories({ closed: true });
+```
+
+Lists return `{ items, nextCursor }`. `paginate` follows the cursor to the end and refuses a cursor that repeats. A few lists name their array differently on the wire (`citations`, `entries`, `records`, and the manifest's `ranges`). The SDK always returns it as `items`.
+
+Today the server accepts a user, CLI or federated token for these reads, not a Project key, so give `apiKey` a token provider ([server gaps](docs/SERVER-CONTRACT.md)). Native Recording capture stays in Desktop.
 
 ## Module formats and Python parity
 
-The package is ESM only. On Node 20.19.6 and 22.12 and later, `require()` loads it too. `learning-sdk` exports `parseTrajectoryEvent`, `LearningError` and the bounded JSON reader. The subpaths are `/capture`, `/capture/server`, `/atif` and `/evidence/server`.
+The package is ESM only. On Node 20.19.6 and 22.12 and later, `require()` loads it too. `learning-sdk` exports `parseTrajectoryEvent`, `LearningError` and the bounded JSON reader. The subpaths are `/capture`, `/capture/server`, `/atif`, `/evidence/server` and `/learning/server`.
 
-The Python package covers the server side only: the capture grant issuer and the evidence client. It has no ATIF codec, no event validator and no browser capture, and its calls block, with a `timeout` argument and no cancel signal.
+The Python package covers the server side only: the capture grant issuer, the evidence client and the Learning reads (`LearningClient`). It has no ATIF codec, no event validator and no browser capture, and its calls block, with a `timeout` argument and no cancel signal.
 
 ## Build and test
 
