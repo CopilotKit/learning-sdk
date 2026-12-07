@@ -84,6 +84,54 @@ class LearningReadsTest(unittest.TestCase):
             ],
         )
 
+    def test_asks_for_daily_buckets_and_trajectory_filters(self):
+        day = dict(
+            start="2026-01-01T00:00:00.000Z",
+            total=2,
+            completionKnown=2,
+            completed=1,
+            completionUnknown=0,
+            correctionKnown=2,
+            corrected=0,
+            correctionUnknown=0,
+        )
+        self.server.reply = json_reply(
+            200, {**day, "completionRate": 0.5, "correctionRate": 0, "buckets": [day]}
+        )
+        got = self.client.read_metrics(
+            "checkout",
+            start="2026-01-01T00:00:00Z",
+            end="2026-01-02T00:00:00Z",
+            bucket="day",
+        )
+        self.assertEqual(got["buckets"], [day])
+        summary = dict(
+            trajectoryId="t1",
+            endUserId="u",
+            eventCount=1,
+            learning=dict(workflows=[], outcome="complete", correction=None),
+        )
+        self.server.reply = json_reply(200, {"items": [summary], "nextCursor": None})
+        page = self.client.list_trajectories(
+            workflow_id="checkout",
+            eval_suite_id="suite-1",
+            outcome="incomplete",
+            start=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            end="2026-02-01T00:00:00Z",
+        )
+        self.assertEqual(page["items"][0]["learning"]["outcome"], "complete")
+        self.assertEqual(
+            self.paths(),
+            [
+                f"{LEARNING}/workflows/checkout/metrics"
+                "?start=2026-01-01T00%3A00%3A00.000Z&end=2026-01-02T00%3A00%3A00.000Z"
+                "&bucket=day",
+                f"{PROJECT}/trajectories?workflowId=checkout&evalSuiteId=suite-1"
+                "&outcome=incomplete&start=2026-01-01T00%3A00%3A00.000Z"
+                "&end=2026-02-01T00%3A00%3A00.000Z",
+            ],
+        )
+
     def test_reads_metrics_with_start_and_end(self):
         empty = dict(
             total=0,

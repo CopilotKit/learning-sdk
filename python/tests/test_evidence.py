@@ -337,6 +337,15 @@ class EvidenceReadsTest(unittest.TestCase):
                 "nextCursor": "r2",
             },
         )
+        self.assertNotIn("include", self.server.requests[0]["path"])
+        metadata = {"agent": {"name": "agent", "version": "1", "extra": None}}
+        self.server.reply = json_reply(
+            200,
+            {**self.SUMMARY, "ranges": [], "nextCursor": None, "metadata": metadata},
+        )
+        with_metadata = self.client.read_revision(**self.LOCATOR, include="metadata")
+        self.assertEqual(with_metadata["metadata"], metadata)
+        self.assertTrue(self.server.requests[1]["path"].endswith("?include=metadata"))
         self.server.reply = json_reply(200, {"items": [event], "nextCursor": None})
         self.assertEqual(self.client.read_events(**self.LOCATOR)["items"], [event])
         self.server.reply = json_reply(200, {"offset": 0, **event})
@@ -346,7 +355,12 @@ class EvidenceReadsTest(unittest.TestCase):
         base = f"{self.PATH}/sources/importer/trajectories/session%3A1/revisions/revision-1"
         self.assertEqual(
             [r["path"] for r in self.server.requests],
-            [base, f"{base}/events", f"{base}/event?eventId=evt%2F1"],
+            [
+                base,
+                f"{base}?include=metadata",
+                f"{base}/events",
+                f"{base}/event?eventId=evt%2F1",
+            ],
         )
 
     def test_lists_sources_and_reads_health(self):

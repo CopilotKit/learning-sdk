@@ -142,6 +142,60 @@ it("reads metrics for a time window as start and end, and keeps a null rate", as
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
+it("asks for daily metric buckets and returns them", async () => {
+  const day = {
+    start: "2026-01-01T00:00:00.000Z",
+    total: 2,
+    completionKnown: 2,
+    completed: 1,
+    completionUnknown: 0,
+    correctionKnown: 2,
+    corrected: 0,
+    correctionUnknown: 0,
+  };
+  const body = { ...day, completionRate: 0.5, correctionRate: 0, buckets: [day] };
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(body));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  const metrics = await client.readMetrics("checkout", {
+    start: "2026-01-01T00:00:00Z",
+    end: "2026-01-02T00:00:00Z",
+    bucket: "day",
+  });
+  expect(metrics.buckets).toEqual([day]);
+  expect(where(fetcher).url.searchParams.get("bucket")).toBe("day");
+});
+
+it("sends the Trajectory filters and returns the Learning object of a summary", async () => {
+  const learningInfo = {
+    workflows: [{ workflowId: "checkout", name: "Checkout" }],
+    outcome: "complete",
+    correction: null,
+  };
+  const summary = { trajectoryId: "t1", endUserId: "u", eventCount: 1, learning: learningInfo };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(Response.json({ items: [summary], nextCursor: null }));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  const page = await client.listTrajectories({
+    workflowId: "checkout",
+    evalSuiteId: "suite-1",
+    outcome: "incomplete",
+    start: new Date("2026-01-01T00:00:00Z"),
+    end: "2026-02-01T00:00:00Z",
+  });
+  expect(page.items[0]?.learning).toEqual(learningInfo);
+  expect(Object.fromEntries(where(fetcher).url.searchParams)).toEqual({
+    workflowId: "checkout",
+    evalSuiteId: "suite-1",
+    outcome: "incomplete",
+    start: "2026-01-01T00:00:00.000Z",
+    end: "2026-02-01T00:00:00.000Z",
+  });
+  await expect(client.listTrajectories({ end: "later" })).rejects.toMatchObject({
+    code: "INVALID_REQUEST",
+  });
+});
+
 it("reads the Skill draft and a checkpoint with its digest", async () => {
   const digest = "a".repeat(64);
   const draft = {

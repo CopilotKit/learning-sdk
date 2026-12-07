@@ -68,12 +68,17 @@ class EvidenceRange(EvidenceRevisionSummary):
     sequence: int
 
 
-class EvidenceManifest(EvidenceRevisionSummary):
-    """A sealed revision. ``items`` is one page of its producing ranges (``ranges`` on the
-    wire) and ``nextCursor`` pages through them."""
-
+class _ManifestBase(EvidenceRevisionSummary):
     items: list[EvidenceRange]
     nextCursor: str | None
+
+
+class EvidenceManifest(_ManifestBase, total=False):
+    """A sealed revision. ``items`` is one page of its producing ranges (``ranges`` on the
+    wire) and ``nextCursor`` pages through them. ``metadata`` comes with
+    ``include="metadata"``."""
+
+    metadata: dict[str, Any] | None
 
 
 class EvidenceEvent(TypedDict):
@@ -288,13 +293,15 @@ class EvidenceClient:
         source_id: str,
         trajectory_id: str,
         revision_id: str,
+        include: Literal["metadata"] | None = None,
         cursor: str | None = None,
         limit: int | None = None,
     ) -> EvidenceManifest:
-        """The manifest lists its producing ranges one page at a time."""
+        """The manifest lists its producing ranges one page at a time. ``include="metadata"``
+        adds the producing agent of an ``atif`` upload."""
         data = self._read(
             self._revision(source_id, trajectory_id, revision_id),
-            {"cursor": cursor, "limit": limit},
+            {"include": include, "cursor": cursor, "limit": limit},
         )
         if not isinstance(data, dict) or not isinstance(data.get("revisionId"), str):
             raise invalid_response()
