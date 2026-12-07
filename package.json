@@ -42,7 +42,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/build-root-cjs.mjs",
+    "build": "tsc -p tsconfig.build.json && node scripts/stamp-version.mjs && node scripts/build-root-cjs.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests --exclude tests/package.test.mjs",
     "test:package": "node --test tests/package.test.mjs",

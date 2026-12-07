@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit } from "effect";
 import { createActor, setup } from "xstate";
 import { readBoundedJson } from "../bounded-json.js";
+import { SDK_HEADER, sdkHeader } from "../sdk-header.js";
 
 export interface CaptureGrant {
   joinToken: string;
@@ -138,6 +139,7 @@ export async function fetchCaptureGrant(
       request.throwIfAborted();
       const headers = new Headers(options.headers);
       headers.set("Content-Type", "application/json");
+      headers.set(SDK_HEADER, sdkHeader());
       const response = await fetch(url, {
         method: "POST",
         redirect: "error",

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import http.client
+import importlib.metadata
 import json
+import re
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -10,6 +13,24 @@ from urllib.parse import urlsplit
 
 _RESPONSE_LIMIT = 8192
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def _token(value: str) -> str:
+    """Keep header parts to bounded ASCII tokens, whatever the environment reports."""
+    return re.sub(r"[^A-Za-z0-9._+-]", "", value)[:32]
+
+
+def _sdk_header() -> str:
+    try:
+        version = _token(importlib.metadata.version("learning-sdk")) or "unknown"
+    except importlib.metadata.PackageNotFoundError:
+        version = "unknown"
+    python = "%d.%d.%d" % sys.version_info[:3]
+    return f"learning-sdk-py/{version} (python/{python})"
+
+
+# Names the SDK on each request, for Intelligence ingest telemetry.
+SDK_HEADER = ("X-Learning-SDK", _sdk_header())
 
 
 class HttpResponse(Protocol):
@@ -94,6 +115,7 @@ def post_json(
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            SDK_HEADER[0]: SDK_HEADER[1],
         },
     )
     response = (transport or _default_transport)(request, timeout)

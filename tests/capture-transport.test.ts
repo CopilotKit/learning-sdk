@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fetchCaptureGrant, GatewayRefusal, openCaptureChannel } from "../src/capture/transport";
+import { sdkHeader } from "../src/sdk-header";
 import { FakeSocket } from "./support/fake-socket";
 
 const id = "11111111-2222-4333-8444-555555555555";
@@ -65,6 +66,10 @@ it("requests grants via Runtime REST and single endpoints with scoped credential
       credentials: "include",
     }),
   );
+  const init = (fetch.mock.calls[0] as unknown[] | undefined)?.[1] as RequestInit | undefined;
+  const headers = new Headers(init?.headers);
+  expect(headers.get("x-app")).toBe("known");
+  expect(headers.get("x-learning-sdk")).toBe(sdkHeader());
   await fetchCaptureGrant({ ...options, transport: "single" }, id, signal());
   expect(fetch).toHaveBeenLastCalledWith(
     runtime.runtimeUrl,
