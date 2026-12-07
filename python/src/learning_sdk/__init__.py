@@ -13,6 +13,8 @@ from ._evidence import (
 )
 from ._grant import Realtime, TrajectoryGrant, TrajectoryGrantIssuer
 from ._learning import (
+    AtifBundle,
+    AtifExport,
     EvidenceLocator,
     GraphEntry,
     Insight,
@@ -21,12 +23,14 @@ from ._learning import (
     SkillCheckpoint,
     SkillDraft,
     TrajectoryEventsPage,
+    TrajectoryLearning,
     TrajectoryRecord,
     TrajectorySummary,
     Workflow,
     WorkflowAcceptance,
     WorkflowCitation,
     WorkflowEvidence,
+    WorkflowMetricBucket,
     WorkflowMetrics,
     WorkflowOccurrence,
 )
@@ -34,6 +38,8 @@ from ._page import Page, paginate
 
 __all__ = [
     "LEARNING_ERROR_CODES",
+    "AtifBundle",
+    "AtifExport",
     "EvidenceClient",
     "EvidenceEvent",
     "EvidenceFormat",
@@ -57,12 +63,14 @@ __all__ = [
     "TrajectoryEventsPage",
     "TrajectoryGrant",
     "TrajectoryGrantIssuer",
+    "TrajectoryLearning",
     "TrajectoryRecord",
     "TrajectorySummary",
     "Workflow",
     "WorkflowAcceptance",
     "WorkflowCitation",
     "WorkflowEvidence",
+    "WorkflowMetricBucket",
     "WorkflowMetrics",
     "WorkflowOccurrence",
 ]

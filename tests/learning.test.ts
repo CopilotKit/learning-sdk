@@ -196,6 +196,108 @@ it("sends the Trajectory filters and returns the Learning object of a summary", 
   });
 });
 
+const atifBundle = {
+  trajectory: {
+    schema_version: "ATIF-v1.8",
+    session_id: "session-1",
+    trajectory_id: "document-1",
+    agent: { name: "agent", version: "1" },
+    steps: [{ step_id: 1, source: "user", message: "Hello" }],
+  },
+  receipt: {
+    source: { kind: "learning", id: "t1", digest: "abc", runId: "run-1" },
+    partial: false,
+    gaps: [],
+    steps: [{ stepId: 1, eventIds: ["e1"] }],
+    omissions: [],
+    evidence: [{ eventId: "e1", kind: "user", position: "0" }],
+  },
+  media: {},
+};
+
+it("reads a closed Trajectory as ATIF and checks each run's bundle", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(Response.json({ bundles: [atifBundle, atifBundle] }));
+  const client = createLearningClient({ ...config, apiKey: "project-key", fetch: fetcher });
+  const result = await client.readTrajectoryAtif("t/1");
+  expect(result.bundles).toEqual([atifBundle, atifBundle]);
+  const call = where(fetcher);
+  expect(call.method).toBe("GET");
+  expect(call.url.pathname).toBe(`${project}/trajectories/t%2F1`);
+  expect(Object.fromEntries(call.url.searchParams)).toEqual({ format: "atif" });
+  expect(new Headers(call.init?.headers).get("authorization")).toBe("Bearer project-key");
+  await expect(client.readTrajectoryAtif("")).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+});
+
+it("refuses an ATIF reply that is not a list of valid bundles", async () => {
+  const bad = [
+    { summary: true },
+    { bundles: "none" },
+    { bundles: Array.from({ length: 33 }, () => atifBundle) },
+    {
+      bundles: [
+        {
+          ...atifBundle,
+          receipt: { ...atifBundle.receipt, steps: [{ stepId: 9, eventIds: ["e"] }] },
+        },
+      ],
+    },
+    { bundles: [{ ...atifBundle, media: { "x.png": "eA==" } }] },
+  ];
+  for (const body of bad) {
+    const client = createLearningClient({
+      ...config,
+      fetch: async () => Response.json(body),
+    });
+    await expect(client.readTrajectoryAtif("t1")).rejects.toMatchObject({
+      code: "INVALID_RESPONSE",
+    });
+  }
+});
+
+it("reports an open Trajectory and an export that is too large as typed errors", async () => {
+  const open = {
+    code: "TRAJECTORY_NOT_SEALED",
+    category: "conflict",
+    retryable: true,
+    title: "The Trajectory is still open. Export it as ATIF after it is closed and sealed.",
+  };
+  const large = { code: "TRAJECTORY_ATIF_TOO_LARGE", category: "validation", retryable: false };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(open, { status: 409 }))
+    .mockResolvedValueOnce(Response.json(large, { status: 413 }))
+    // The same codes on another status are not these errors.
+    .mockResolvedValueOnce(Response.json(open, { status: 400 }))
+    .mockResolvedValueOnce(
+      Response.json({ code: "TRAJECTORY_NOT_FOUND", retryable: false }, { status: 404 }),
+    );
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  const refused = await client.readTrajectoryAtif("t1").catch((error) => error);
+  expect(refused).toMatchObject({
+    code: "TRAJECTORY_NOT_SEALED",
+    status: 409,
+    retryable: true,
+    serverCode: "TRAJECTORY_NOT_SEALED",
+  });
+  expect(refused.message).toBe("TRAJECTORY_NOT_SEALED");
+  await expect(client.readTrajectoryAtif("t1")).rejects.toMatchObject({
+    code: "TRAJECTORY_ATIF_TOO_LARGE",
+    status: 413,
+    retryable: false,
+  });
+  await expect(client.readTrajectoryAtif("t1")).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 400,
+  });
+  await expect(client.readTrajectoryAtif("t1")).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 404,
+    serverCode: "TRAJECTORY_NOT_FOUND",
+  });
+});
+
 it("reads the Skill draft and a checkpoint with its digest", async () => {
   const digest = "a".repeat(64);
   const draft = {
@@ -387,6 +489,7 @@ it("reads every Learning output with a Project key, as the contract's runtimeApi
       mergedInto: null,
       source: null,
       citations: [],
+      bundles: [],
     }),
   );
   const client = createLearningClient({ ...config, apiKey: "project-key", fetch: fetcher });
@@ -403,6 +506,7 @@ it("reads every Learning output with a Project key, as the contract's runtimeApi
     () => client.readProjectGraph(),
     () => client.listTrajectories(),
     () => client.readTrajectory("t"),
+    () => client.readTrajectoryAtif("t"),
     () => client.listTrajectoryEvents("t"),
   ];
   for (const read of reads) await read();

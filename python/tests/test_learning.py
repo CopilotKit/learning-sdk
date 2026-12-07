@@ -337,6 +337,84 @@ class LearningReadsTest(unittest.TestCase):
             )
 
 
+ATIF_BUNDLE = dict(
+    trajectory=dict(
+        schema_version="ATIF-v1.8",
+        session_id="session-1",
+        trajectory_id="document-1",
+        agent=dict(name="agent", version="1"),
+        steps=[dict(step_id=1, source="user", message="Hello")],
+    ),
+    receipt=dict(
+        source=dict(kind="learning", id="t1", digest="abc", runId="run-1"),
+        partial=False,
+        gaps=[],
+        steps=[dict(stepId=1, eventIds=["e1"])],
+        omissions=[],
+        evidence=[dict(eventId="e1", kind="user", position="0")],
+    ),
+    media={},
+)
+
+
+class AtifReadTest(unittest.TestCase):
+    def setUp(self):
+        self.server = FakeIntelligence(json_reply(200, {}))
+        self.addCleanup(self.server.close)
+        self.client = LearningClient(
+            app_api_url=self.server.url,
+            organization_id="org",
+            project_id="42",
+            api_key="project-key",
+        )
+
+    def test_reads_a_closed_trajectory_as_atif(self):
+        body = {"bundles": [ATIF_BUNDLE, ATIF_BUNDLE]}
+        self.server.reply = json_reply(200, body)
+        self.assertEqual(self.client.read_trajectory_atif("t/1"), body)
+        [request] = self.server.requests
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(request["path"], f"{PROJECT}/trajectories/t%2F1?format=atif")
+        self.assertEqual(request["headers"]["Authorization"], "Bearer project-key")
+
+    def test_refuses_a_reply_that_is_not_a_list_of_bundles(self):
+        bad_trajectory = dict(ATIF_BUNDLE, trajectory=dict(schema_version="ATIF-v1.7"))
+        for body in (
+            {"summary": True},
+            {"bundles": "none"},
+            {"bundles": [ATIF_BUNDLE] * 33},
+            {"bundles": [bad_trajectory]},
+            {"bundles": [dict(ATIF_BUNDLE, media=[])]},
+            {"bundles": ["x"]},
+        ):
+            with self.subTest(body=str(body)[:40]):
+                self.server.reply = json_reply(200, body)
+                with self.assertRaisesRegex(LearningError, "^INVALID_RESPONSE$"):
+                    self.client.read_trajectory_atif("t1")
+
+    def test_reports_an_open_trajectory_and_a_too_large_export(self):
+        cases = [
+            (409, "TRAJECTORY_NOT_SEALED", True, "TRAJECTORY_NOT_SEALED"),
+            (413, "TRAJECTORY_ATIF_TOO_LARGE", False, "TRAJECTORY_ATIF_TOO_LARGE"),
+            # The same codes on another status are not these errors.
+            (400, "TRAJECTORY_NOT_SEALED", True, "REQUEST_REFUSED"),
+            (404, "TRAJECTORY_NOT_FOUND", False, "REQUEST_REFUSED"),
+        ]
+        for status, server_code, retryable, code in cases:
+            with self.subTest(status=status):
+                self.server.reply = json_reply(
+                    status, {"code": server_code, "retryable": retryable}
+                )
+                with self.assertRaises(LearningError) as caught:
+                    self.client.read_trajectory_atif("t1")
+                error = caught.exception
+                self.assertEqual(
+                    (error.code, error.status, error.retryable, error.server_code),
+                    (code, status, retryable, server_code),
+                )
+                self.assertEqual(str(error), code)
+
+
 class ProjectKeyTest(unittest.TestCase):
     def test_reads_every_learning_output_with_a_project_key(self):
         body = {
@@ -345,7 +423,7 @@ class ProjectKeyTest(unittest.TestCase):
             "total": 0, "completionRate": None, "correctionRate": None,
             "workflowId": "w", "version": 1, "files": {}, "filesDigest": None,
             "reviewerId": "r", "trajectoryId": "t", "endUserId": "u", "eventCount": 0,
-            "acceptance": "accepted", "mergedInto": None, "source": None,
+            "acceptance": "accepted", "mergedInto": None, "source": None, "bundles": [],
         }  # fmt: skip
         server = FakeIntelligence(json_reply(200, body))
         self.addCleanup(server.close)
@@ -368,6 +446,7 @@ class ProjectKeyTest(unittest.TestCase):
             client.read_project_graph,
             client.list_trajectories,
             lambda: client.read_trajectory("t"),
+            lambda: client.read_trajectory_atif("t"),
             lambda: client.list_trajectory_events("t"),
         ]
         for read in reads:

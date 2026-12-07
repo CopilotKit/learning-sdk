@@ -46,6 +46,8 @@ Python raises the codes marked "Python" in the last column. The capture client e
 | --- | --- | --- | --- |
 | `REQUEST_REFUSED` | from the server | The server refused the request. `status` is its HTTP status and `serverCode` its error code. Without the server's own flag, only 408, 429 and 5xx replies are retryable. A Project key gets `403` today from subject erasure and from the Learning output reads ([server gaps](SERVER-CONTRACT.md)). | yes |
 | `IDEMPOTENCY_KEY_CONFLICT` | no | The server accepted this batch ID (or this erasure `idempotencyKey`) earlier with different content or metadata. | yes |
+| `TRAJECTORY_NOT_SEALED` | from the server (yes) | An ATIF export asked for a Trajectory that is still open, or one whose seal is not stored yet. `status` is 409. Wait for the capture to finish, then read again. | yes |
+| `TRAJECTORY_ATIF_TOO_LARGE` | no | The ATIF export would be over 32 runs or 8 MiB. `status` is 413. Read the Trajectory's events instead. | yes |
 
 ## Capture grants
 

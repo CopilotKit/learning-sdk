@@ -1,3 +1,5 @@
+import { type AtifBundle, parseAtifBundle } from "../atif/index.js";
+import { LearningError } from "../errors.js";
 import { invalidResponse, type Page, type PageOptions, parsePage, record } from "../page.js";
 import { createProject, invalidRequest, type ProjectConfig, segment } from "../project.js";
 
@@ -221,6 +223,11 @@ export interface TrajectoryEventsPage extends Page<TrajectoryRecord> {
   hasMore: boolean;
 }
 
+/** A closed Trajectory as ATIF v1.8: one bundle per run, each with its receipt. `media` is empty. */
+export interface AtifExport {
+  bundles: AtifBundle[];
+}
+
 export type LearningClientConfig = ProjectConfig;
 
 const MiB = 1024 * 1024;
@@ -397,6 +404,31 @@ export function createLearningClient(config: LearningClientConfig) {
         {},
         signal,
         object<TrajectorySummary>("trajectoryId", "endUserId", "eventCount"),
+      ),
+    /**
+     * `getProjectTrajectory` with `format=atif`: the closed, sealed Trajectory as ATIF v1.8, one
+     * bundle per run. Each bundle is checked with `parseAtifBundle`, so `exportAtif` can pack it.
+     *
+     * An open Trajectory (or one whose seal is not yet stored) is `TRAJECTORY_NOT_SEALED`
+     * (409, retryable): wait for the capture to finish and try again. An export over 32 runs or
+     * 8 MiB is `TRAJECTORY_ATIF_TOO_LARGE` (413): read the events instead.
+     */
+    readTrajectoryAtif: async (trajectoryId: string, signal?: AbortSignal): Promise<AtifExport> =>
+      read(
+        `${root}/trajectories/${segment(trajectoryId, "trajectoryId")}`,
+        { format: "atif" },
+        signal,
+        (data) => {
+          const bundles = record(data) ? data.bundles : undefined;
+          if (!Array.isArray(bundles) || bundles.length > 32) throw invalidResponse();
+          try {
+            return { bundles: bundles.map(parseAtifBundle) };
+          } catch (cause) {
+            // The server sent an export that the codec refuses: a bad reply, not a bad request.
+            throw new LearningError("INVALID_RESPONSE", { status: 502, cause });
+          }
+        },
+        9 * MiB,
       ),
     /**
      * `listTrajectoryEvents`. History mode reads from the start, or newest first with
