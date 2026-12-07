@@ -1,0 +1,42 @@
+{
+  "name": "@learning-sdk/atif",
+  "version": "0.1.0",
+  "description": "Read, validate and write ATIF v1.8 trajectories and archives.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/CopilotKit/learning-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/CopilotKit/learning-sdk/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CopilotKit/learning-sdk.git",
+    "directory": "packages/atif"
+  },
+  "engines": {
+    "node": "^20.19.6 || >=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@learning-sdk/core": "workspace:*",
+    "fast-sha256": "1.3.0",
+    "fflate": "0.8.3",
+    "zod": "^4.6.7"
+  },
+  "sideEffects": false
+}

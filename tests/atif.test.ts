@@ -1,5 +1,3 @@
-import { unzipSync, zipSync } from "fflate";
-import { describe, expect, it } from "vitest";
 import {
   ATIF_MAX_INPUT_BYTES,
   type AtifTrajectory,
@@ -7,7 +5,9 @@ import {
   ingestAtif,
   parseAtifBundle,
   parseAtifTrajectory,
-} from "../src/atif/index.js";
+} from "@learning-sdk/atif";
+import { unzipSync, zipSync } from "fflate";
+import { describe, expect, it } from "vitest";
 
 const encoder = new TextEncoder();
 const json = (value: unknown) => encoder.encode(JSON.stringify(value));

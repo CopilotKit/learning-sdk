@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
-import { LearningError, parseTrajectoryEvent } from "learning-sdk";
-import { exportAtif, ingestAtif } from "learning-sdk/atif";
-import { createTrajectoryCapture } from "learning-sdk/capture";
-import { createTrajectoryGrantIssuer } from "learning-sdk/capture/server";
-import { createEvidenceClient } from "learning-sdk/evidence/server";
-import { createLearningClient, paginate } from "learning-sdk/learning/server";
+import { createLearningSdk, exportAtif, ingestAtif, LearningError } from "learning-sdk";
+import { createCapture } from "learning-sdk/browser";
 
-const event = { type: "CUSTOM", name: "checkout.finished", timestamp: 1, value: { ok: true } };
-assert.deepEqual(parseTrajectoryEvent(event), event);
 const trajectory = {
   schema_version: "ATIF-v1.8",
   agent: { name: "example", version: "1" },
@@ -15,47 +9,41 @@ const trajectory = {
 };
 const bundle = ingestAtif(new TextEncoder().encode(JSON.stringify(trajectory)));
 assert.deepEqual(ingestAtif(exportAtif(bundle)).trajectory, bundle.trajectory);
-const capture = createTrajectoryCapture({ runtimeUrl: "https://app.example/api/learning" });
-assert.equal(capture.emit("before.start", {}), false);
-const id = crypto.randomUUID();
-const issue = createTrajectoryGrantIssuer({
-  apiKey: "example",
-  appApiUrl: "https://intelligence.example",
-  gatewayUrl: "wss://gateway.example/client",
-  fetch: async () => Response.json({ trajectoryId: id, joinToken: "fixture" }),
-});
-assert.equal(
-  (await issue({ trajectoryId: id, endUserId: "verified" })).realtime.topic,
-  `trajectory:${id}`,
-);
-const evidence = createEvidenceClient({
-  appApiUrl: "https://intelligence.example",
-  organizationId: "org",
-  projectId: "42",
-  apiKey: "example",
-  fetch: async () => Response.json({ code: "IDEMPOTENCY_KEY_CONFLICT" }, { status: 409 }),
-});
+
+const fetch: typeof globalThis.fetch = async (input, init) => {
+  const path = new URL(String(input)).pathname;
+  if (path === "/api/v2/runtime/project")
+    return Response.json({ organizationId: "o", projectId: 1 });
+  if (path === "/api/trajectories/join") {
+    const { trajectoryId } = JSON.parse(String(init?.body));
+    return Response.json({ trajectoryId, joinToken: "fixture" });
+  }
+  if (path.endsWith("/learning/workflows"))
+    return Response.json({
+      items: [{ workflowId: "checkout", version: 1, acceptance: "accepted" }],
+      nextCursor: null,
+    });
+  return Response.json({ code: "IDEMPOTENCY_KEY_CONFLICT" }, { status: 409 });
+};
+const learning = createLearningSdk({ apiKey: "example", fetch });
+const { token, trajectoryId } = await learning.capture.createToken({ userId: "user_1" });
+assert.match(trajectoryId, /^[0-9a-f-]{36}$/u);
+assert.ok(token.startsWith("v1."));
+const names: string[] = [];
+for await (const workflow of learning.workflows.list()) names.push(workflow.workflowId);
+assert.deepEqual(names, ["checkout"]);
 await assert.rejects(
-  evidence.submit({
+  learning.evidence.submit({
     sourceId: "source",
-    endUserId: "user",
-    trajectoryId: id,
+    userId: "user_1",
+    trajectoryId,
     batchId: "fixture",
-    content: JSON.stringify([event]),
+    content: "[]",
     format: "ag-ui",
   }),
-  { status: 409, code: "IDEMPOTENCY_KEY_CONFLICT" },
+  (error) => error instanceof LearningError && error.code === "IDEMPOTENCY_CONFLICT",
 );
-assert.throws(() => parseTrajectoryEvent({}), LearningError);
-const learning = createLearningClient({
-  appApiUrl: "https://intelligence.example",
-  organizationId: "org",
-  projectId: "42",
-  apiKey: () => "example",
-  fetch: async () =>
-    Response.json({ items: [{ workflowId: "checkout", name: "Checkout" }], nextCursor: null }),
-});
-const names: string[] = [];
-for await (const workflow of paginate((page) => learning.listWorkflows(page)))
-  names.push(workflow.workflowId);
-assert.deepEqual(names, ["checkout"]);
+// Node has no page to capture from without WebSocket; the capture says so and stays closed.
+const capture = createCapture({ token, onError: () => {} });
+assert.ok(["connecting", "closed"].includes(capture.status));
+capture.end();

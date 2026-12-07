@@ -1,6 +1,6 @@
+import { LearningError } from "@learning-sdk/core";
+import { isOversized, readBoundedJson } from "@learning-sdk/core/internal";
 import { expect, it } from "vitest";
-import { readBoundedJson } from "../src/bounded-json";
-import { LearningError } from "../src/errors";
 
 const body = (...parts: (string | Uint8Array)[]) =>
   new Response(
@@ -23,9 +23,9 @@ it("parses JSON across chunks within the limit", async () => {
 });
 
 it("refuses a body over the limit, broken UTF-8, bad JSON, no body, or an abort", async () => {
-  expect(await code(readBoundedJson(body("[", "1".repeat(64), "]"), 16))).toBe(
-    "RESPONSE_TOO_LARGE",
-  );
+  const oversized = await readBoundedJson(body("[", "1".repeat(64), "]"), 16).catch((e) => e);
+  expect(oversized).toMatchObject({ code: "INVALID_RESPONSE" });
+  expect(isOversized(oversized)).toBe(true);
   expect(await code(readBoundedJson(body(new Uint8Array([0x22, 0xff, 0x22])), 16))).toBe(
     "INVALID_RESPONSE",
   );

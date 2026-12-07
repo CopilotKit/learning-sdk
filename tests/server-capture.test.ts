@@ -1,0 +1,151 @@
+import { createCaptureTokenSigner, decodeCaptureToken } from "@learning-sdk/core/internal";
+import { createLearningSdk } from "learning-sdk";
+import { expect, it } from "vitest";
+import { type Call, fakeIntelligence } from "./support/fake-intelligence";
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+function intelligence(onJoin: (call: Call) => Response | undefined = () => undefined) {
+  return fakeIntelligence({
+    "POST /api/trajectories/join": (call) =>
+      onJoin(call) ??
+      Response.json({
+        trajectoryId: (call.body as { trajectoryId: string }).trajectoryId,
+        joinToken: `join-${(call.body as { trajectoryId: string }).trajectoryId}`,
+      }),
+  });
+}
+
+it("mints a token with a server-generated Trajectory and the gateway endpoint inside", async () => {
+  const { fetch, calls } = intelligence();
+  const learning = createLearningSdk({ apiKey: "key", fetch });
+  const before = Date.now();
+  const minted = await learning.capture.createToken({
+    userId: "user_7",
+    userName: "Ada",
+    learningSpaceIds: ["space_1"],
+  });
+  expect(minted.trajectoryId).toMatch(uuid);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.body).toEqual({
+    trajectoryId: minted.trajectoryId,
+    endUserId: "user_7",
+    appUserName: "Ada",
+    learningContainerIds: ["space_1"],
+  });
+  const payload = decodeCaptureToken(minted.token);
+  expect(payload).toMatchObject({
+    joinToken: `join-${minted.trajectoryId}`,
+    socketUrl: "wss://realtime.intelligence.copilotkit.ai/client",
+    trajectoryId: minted.trajectoryId,
+  });
+  expect(minted.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 30_000);
+});
+
+it("uses a self-hosted gateway URL", async () => {
+  const { fetch } = intelligence();
+  const learning = createLearningSdk({
+    apiKey: "key",
+    apiUrl: "https://api.example",
+    wsUrl: "wss://rt.example/",
+    fetch,
+  });
+  const { token } = await learning.capture.createToken({ userId: "u" });
+  expect(decodeCaptureToken(token).socketUrl).toBe("wss://rt.example/client");
+});
+
+it("resumes the same Trajectory from a token it minted for the same user", async () => {
+  const { fetch, calls } = intelligence();
+  const learning = createLearningSdk({ apiKey: "key", fetch });
+  const first = await learning.capture.createToken({ userId: "user_7" });
+  const again = await learning.capture.createToken({ userId: "user_7", resume: first.token });
+  expect(again.trajectoryId).toBe(first.trajectoryId);
+  expect(calls.map((call) => (call.body as { trajectoryId: string }).trajectoryId)).toEqual([
+    first.trajectoryId,
+    first.trajectoryId,
+  ]);
+});
+
+it("starts a new Trajectory for another user's token, a forged token or another key's token", async () => {
+  const { fetch } = intelligence();
+  const learning = createLearningSdk({ apiKey: "key", fetch });
+  const other = createLearningSdk({ apiKey: "other-key", fetch });
+  const mine = await learning.capture.createToken({ userId: "user_7" });
+  const [head, , signature] = mine.token.split(".");
+  const forgedPayload = Buffer.from(
+    JSON.stringify({ ...decodeCaptureToken(mine.token), trajectoryId: "chosen-by-browser" }),
+  ).toString("base64url");
+  const candidates = [
+    { userId: "user_8", resume: mine.token },
+    { userId: "user_7", resume: `${head}.${forgedPayload}.${signature}` },
+    { userId: "user_7", resume: (await other.capture.createToken({ userId: "user_7" })).token },
+    { userId: "user_7", resume: "garbage" },
+    { userId: "user_7", resume: "" },
+  ];
+  for (const request of candidates) {
+    const next = await learning.capture.createToken(request);
+    expect(next.trajectoryId).not.toBe(mine.trajectoryId);
+    expect(next.trajectoryId).toMatch(uuid);
+  }
+});
+
+it("rotates to a new Trajectory when the resumed one has closed", async () => {
+  let closed: string | undefined;
+  const { fetch, calls } = intelligence((call) =>
+    (call.body as { trajectoryId: string }).trajectoryId === closed
+      ? Response.json({ code: "TRAJECTORY_CLOSED" }, { status: 409 })
+      : undefined,
+  );
+  const learning = createLearningSdk({ apiKey: "key", fetch });
+  const first = await learning.capture.createToken({ userId: "u" });
+  closed = first.trajectoryId;
+  const next = await learning.capture.createToken({ userId: "u", resume: first.token });
+  expect(next.trajectoryId).not.toBe(first.trajectoryId);
+  expect(calls).toHaveLength(3);
+});
+
+it("refuses an access token, a missing user and a bad join reply", async () => {
+  const { fetch } = intelligence();
+  const withToken = createLearningSdk({
+    accessToken: "t",
+    organizationId: "o",
+    projectId: "1",
+    fetch,
+  });
+  await expect(withToken.capture.createToken({ userId: "u" })).rejects.toMatchObject({
+    code: "FORBIDDEN",
+  });
+  const learning = createLearningSdk({ apiKey: "key", fetch });
+  await expect(learning.capture.createToken({ userId: " " })).rejects.toMatchObject({
+    code: "INVALID_ARGUMENT",
+  });
+  const broken = intelligence(() => Response.json({ trajectoryId: "other", joinToken: "x" }));
+  await expect(
+    createLearningSdk({ apiKey: "key", fetch: broken.fetch }).capture.createToken({ userId: "u" }),
+  ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  const refused = intelligence(() =>
+    Response.json({ code: "TRAJECTORIES_NOT_ENABLED" }, { status: 403 }),
+  );
+  await expect(
+    createLearningSdk({ apiKey: "key", fetch: refused.fetch }).capture.createToken({ userId: "u" }),
+  ).rejects.toMatchObject({ code: "NOT_ENTITLED", serverCode: "TRAJECTORIES_NOT_ENABLED" });
+});
+
+// The Python package signs the same bytes: python/tests/test_capture.py checks this token too.
+const VECTOR =
+  "v1.eyJqb2luVG9rZW4iOiJqb2luLTEiLCJzb2NrZXRVcmwiOiJ3c3M6Ly9yZWFsdGltZS5pbnRlbGxpZ2VuY2UuY29waWxvdGtpdC5haS9jbGllbnQiLCJ0cmFqZWN0b3J5SWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJ1c2VyIjoiYnE3SXFkVWVaQ0pDQlN1UWVFczdvQSIsImlzc3VlZEF0IjoxNzAwMDAwMDAwMDAwLCJleHBpcmVzQXQiOjE3MDAwMDAwMzAwMDB9.yf0DqKL7nXJL_-vP_LfJZmOeqTwBBNEz8tf05KDCa1Y";
+
+it("signs capture tokens byte for byte like the Python package", async () => {
+  const signer = createCaptureTokenSigner("cpk_test_key");
+  const token = await signer.sign({
+    joinToken: "join-1",
+    socketUrl: "wss://realtime.intelligence.copilotkit.ai/client",
+    trajectoryId: "11111111-1111-4111-8111-111111111111",
+    user: await signer.userDigest("user-1"),
+    issuedAt: 1700000000000,
+    expiresAt: 1700000030000,
+  });
+  expect(token).toBe(VECTOR);
+  expect(await signer.verify(VECTOR, "user-1")).toBeDefined();
+  expect(await signer.verify(VECTOR, "user-2")).toBeUndefined();
+});
