@@ -169,6 +169,21 @@ class TrajectorySummary(_TrajectoryBase, total=False):
     learning: TrajectoryLearning
 
 
+class AtifBundle(TypedDict):
+    """One run of a Trajectory as an ATIF v1.8 document, with the receipt that cites its source
+    events. ``media`` is empty. The documents are plain dicts: this package has no ATIF codec."""
+
+    trajectory: dict[str, Any]
+    receipt: dict[str, Any]
+    media: dict[str, Any]
+
+
+class AtifExport(TypedDict):
+    """A closed Trajectory as ATIF v1.8: one bundle per run."""
+
+    bundles: list[AtifBundle]
+
+
 class TrajectoryRecord(TypedDict):
     eventId: str
     trajectoryId: str
@@ -449,6 +464,34 @@ class LearningClient:
                 "eventCount",
             ),
         )
+
+    def read_trajectory_atif(self, trajectory_id: str) -> AtifExport:
+        """``getProjectTrajectory`` with ``format=atif``: the closed, sealed Trajectory as ATIF
+        v1.8, one bundle per run.
+
+        An open Trajectory (or one whose seal is not yet stored) raises ``TRAJECTORY_NOT_SEALED``
+        (409, retryable): wait for the capture to finish and try again. An export over 32 runs or
+        8 MiB raises ``TRAJECTORY_ATIF_TOO_LARGE`` (413): read the events instead.
+        """
+        data = self._read(
+            f"{self._root}/trajectories/{segment(trajectory_id)}",
+            {"format": "atif"},
+            9 * MIB,
+        )
+        bundles = data.get("bundles") if isinstance(data, dict) else None
+        if not isinstance(bundles, list) or len(bundles) > 32:
+            raise invalid_response()
+        for bundle in bundles:
+            trajectory = bundle.get("trajectory") if isinstance(bundle, dict) else None
+            if not (
+                isinstance(trajectory, dict)
+                and trajectory.get("schema_version") == "ATIF-v1.8"
+                and isinstance(trajectory.get("steps"), list)
+                and isinstance(bundle.get("receipt"), dict)
+                and isinstance(bundle.get("media"), dict)
+            ):
+                raise invalid_response()
+        return cast(AtifExport, {"bundles": bundles})
 
     def list_trajectory_events(
         self,

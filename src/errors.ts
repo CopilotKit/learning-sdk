@@ -23,6 +23,8 @@ export const learningErrorCodes = [
   // The server's decision.
   "REQUEST_REFUSED",
   "IDEMPOTENCY_KEY_CONFLICT",
+  "TRAJECTORY_NOT_SEALED",
+  "TRAJECTORY_ATIF_TOO_LARGE",
   // Capture grants.
   "GRANT_REFUSED",
   "IDENTITY_REQUIRED",

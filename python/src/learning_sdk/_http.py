@@ -247,11 +247,20 @@ def refusal(reply: Reply) -> LearningError:
     if server_code is None and retryable is None and isinstance(reply.data, dict):
         server_code, retryable = _problem(reply.data.get("error"))
     conflict = reply.status == 409 and server_code == "IDEMPOTENCY_KEY_CONFLICT"
+    # The ATIF export of a Trajectory that is still open (retry after it seals), or too big.
+    code: LearningErrorCode = "REQUEST_REFUSED"
+    if conflict:
+        code = "IDEMPOTENCY_KEY_CONFLICT"
+    elif (reply.status, server_code) in (
+        (409, "TRAJECTORY_NOT_SEALED"),
+        (413, "TRAJECTORY_ATIF_TOO_LARGE"),
+    ):
+        code = server_code  # type: ignore[assignment]
     if retryable is None:
         # Without the server's flag, only a timeout, rate limit or server failure may pass later.
         retryable = reply.status in (408, 429) or reply.status >= 500
     return LearningError(
-        "IDEMPOTENCY_KEY_CONFLICT" if conflict else "REQUEST_REFUSED",
+        code,
         status=reply.status,
         retryable=retryable and not conflict,
         server_code=server_code,

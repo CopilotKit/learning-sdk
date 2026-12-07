@@ -155,9 +155,15 @@ export function refusal({ status, data }: Reply): LearningError {
   if (found.code === undefined && found.retryable === undefined)
     found = metadata((data as { error?: unknown } | undefined)?.error);
   const conflict = status === 409 && found.code === "IDEMPOTENCY_KEY_CONFLICT";
+  // The ATIF export of a Trajectory that is still open (retry after it seals), or too big.
+  const typed =
+    (status === 409 && found.code === "TRAJECTORY_NOT_SEALED") ||
+    (status === 413 && found.code === "TRAJECTORY_ATIF_TOO_LARGE")
+      ? found.code
+      : undefined;
   // Without the server's own flag, only a timeout, rate limit or server failure may pass later.
   const retryable = found.retryable ?? (status === 408 || status === 429 || status >= 500);
-  return new LearningError(conflict ? "IDEMPOTENCY_KEY_CONFLICT" : "REQUEST_REFUSED", {
+  return new LearningError(conflict ? "IDEMPOTENCY_KEY_CONFLICT" : (typed ?? "REQUEST_REFUSED"), {
     status,
     serverCode: found.code,
     retryable: !conflict && retryable,
