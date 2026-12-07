@@ -1,236 +1,114 @@
 from __future__ import annotations
 
-import http.client
+import inspect
 import json
 import re
-import urllib.error
-import urllib.request
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Any, Protocol
-from urllib.parse import quote, urlencode, urlsplit
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal, Union
+from urllib.parse import quote, urlsplit
+
+import httpx
 
 from ._errors import LearningError, LearningErrorCode
 
-_DEFAULT_LIMIT = 8192
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 _TOKEN = re.compile(r"[\x21-\x7e]+")
 _SERVER_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
+_REQUEST_ID = re.compile(r"[\x21-\x7e]{1,128}")
+_NOT_ENTITLED = re.compile(r"(^|_)(LICENSE|ENTITLEMENT|NOT_ENABLED)(_|$)")
 
-Credential = str | Callable[[], str]
-"""A static key or token, or a function that returns the current one on every request."""
-
-
-class HttpResponse(Protocol):
-    @property
-    def status(self) -> int | None: ...
-
-    def read(self, size: int = ..., /) -> bytes: ...
+TokenSource = Union[str, Callable[[], str]]
+"""A static token, or a function that returns the current one before every request."""
+AsyncTokenSource = Union[str, Callable[[], Union[str, Awaitable[str]]]]
 
 
-Transport = Callable[[urllib.request.Request, float], HttpResponse]
-
-
-class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(
-        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
-    ) -> None:
-        fp.close()
-        raise OSError("Redirect refused")
-
-
-_opener = urllib.request.build_opener(_RefuseRedirects)
-
-
-def _default_transport(request: urllib.request.Request, timeout: float) -> HttpResponse:
-    try:
-        response: HttpResponse = _opener.open(request, timeout=timeout)
-        return response
-    except urllib.error.HTTPError as error:
-        return error  # An HTTP error response still carries the problem body.
-
-
-def endpoint(value: str, websocket: bool) -> str:
-    """Validate a trusted host's configured endpoint before a credential is sent to it."""
+def endpoint(value: object, websocket: bool) -> str | None:
+    """A trusted endpoint without credentials, query or fragment, or None if it is unsafe."""
+    if not isinstance(value, str):
+        return None
     try:
         url = urlsplit(value)
         host = url.hostname
         url.port  # Raises ValueError for an invalid port.
     except (ValueError, TypeError):
-        raise ValueError("Invalid endpoint") from None
+        return None
     secure, local = ("wss", "ws") if websocket else ("https", "http")
-    loopback = host in _LOOPBACK
     if (
         not host
-        or not (url.scheme == secure or (loopback and url.scheme == local))
+        or not (url.scheme == secure or (host in _LOOPBACK and url.scheme == local))
         or url.username is not None
         or url.password is not None
-        or url.query
-        or url.fragment
         or "?" in value
         or "#" in value
     ):
-        raise ValueError("Invalid endpoint")
+        return None
     return f"{url.scheme}://{url.netloc.lower()}{url.path}".rstrip("/")
 
 
-def segment(value: object) -> str:
-    """One URL path segment. A required non-empty string, percent-encoded."""
+def invalid_argument(detail: str) -> LearningError:
+    return LearningError("INVALID_ARGUMENT", detail=detail)
+
+
+def text(value: object, name: str) -> str:
     if not isinstance(value, str) or not value:
-        raise LearningError("INVALID_REQUEST", status=400)
-    return quote(value, safe="")
+        raise invalid_argument(f"{name} is required.")
+    return value
+
+
+def segment(value: object, name: str) -> str:
+    """One URL path segment: a required non-empty string, percent-encoded."""
+    return quote(text(value, name), safe="")
+
+
+@dataclass
+class Request:
+    method: Literal["GET", "POST", "PUT", "DELETE"]
+    path: str
+    query: Mapping[str, str | int | None] = field(default_factory=dict)
+    headers: Mapping[str, str] = field(default_factory=dict)
+    body: Any = None
+    expect: Literal["json", "none"] = "json"
+    limit: int = 8192
 
 
 @dataclass
 class Reply:
     status: int
     ok: bool
-    data: Any  # The parsed JSON body, or None when there was none or it was not JSON.
+    data: Any
+    request_id: str | None
 
 
-def _refuse_constant(name: str) -> Any:
-    raise ValueError(name)
+def code_for(status: int, server_code: str | None) -> LearningErrorCode:
+    if server_code is not None and _NOT_ENTITLED.search(server_code):
+        return "NOT_ENTITLED"
+    if status == 409 and server_code == "IDEMPOTENCY_KEY_CONFLICT":
+        return "IDEMPOTENCY_CONFLICT"
+    if status == 409 and server_code == "TRAJECTORY_NOT_SEALED":
+        return "TRAJECTORY_NOT_SEALED"
+    if status == 409 and server_code == "TRAJECTORY_CLOSED":
+        return "TRAJECTORY_CLOSED"
+    if status == 413 and server_code == "TRAJECTORY_ATIF_TOO_LARGE":
+        return "TRAJECTORY_TOO_LARGE"
+    if status == 401:
+        return "UNAUTHORIZED"
+    if status == 403:
+        return "FORBIDDEN"
+    if status in (404, 410):
+        return "NOT_FOUND"
+    if status == 408:
+        return "TIMEOUT"
+    if status in (409, 412):
+        return "CONFLICT"
+    if status == 429:
+        return "RATE_LIMITED"
+    if status >= 500:
+        return "SERVER_ERROR"
+    return "INVALID_ARGUMENT"
 
 
-def _credential(source: Credential) -> Callable[[], str]:
-    def check(token: object) -> str:
-        if not isinstance(token, str) or not _TOKEN.fullmatch(token):
-            raise LearningError("CREDENTIAL_UNAVAILABLE", status=500)
-        return token
-
-    if isinstance(source, str):
-        if not _TOKEN.fullmatch(source):
-            raise LearningError("INVALID_CONFIG", status=500)
-        return lambda: source
-    if not callable(source):
-        raise LearningError("INVALID_CONFIG", status=500)
-
-    def provide() -> str:
-        try:
-            token = source()
-        except Exception:
-            raise LearningError("CREDENTIAL_UNAVAILABLE", status=500) from None
-        return check(token)
-
-    return provide
-
-
-def _timed_out(error: BaseException) -> bool:
-    return isinstance(error, TimeoutError) or isinstance(
-        getattr(error, "reason", None), TimeoutError
-    )
-
-
-class Api:
-    """Validates the endpoint and credential once, then sends bounded requests with no redirects."""
-
-    def __init__(
-        self,
-        app_api_url: str,
-        api_key: Credential,
-        timeout: float,
-        transport: Transport | None,
-        *,
-        code: LearningErrorCode = "INVALID_CONFIG",
-    ) -> None:
-        try:
-            self.base = endpoint(app_api_url, False)
-        except ValueError:
-            raise LearningError(code, status=500) from None
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or timeout <= 0
-        ):
-            raise LearningError(code, status=500)
-        self._token = _credential(api_key)
-        self._timeout = timeout
-        self._transport = transport
-
-    def send(
-        self,
-        method: str,
-        path: str,
-        *,
-        query: Mapping[str, str | int | None] | None = None,
-        headers: Mapping[str, str] | None = None,
-        body: bytes | None = None,
-        expect_body: bool = True,
-        limit: int = _DEFAULT_LIMIT,
-        cut_off: LearningErrorCode = "INVALID_RESPONSE",
-    ) -> Reply:
-        token = self._token()
-        pairs = {k: str(v) for k, v in (query or {}).items() if v is not None}
-        url = f"{self.base}{path}" + (f"?{urlencode(pairs)}" if pairs else "")
-        request = urllib.request.Request(
-            url,
-            data=body,
-            method=method,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/json",
-                **({"Content-Type": "application/json"} if body is not None else {}),
-                **(headers or {}),
-            },
-        )
-        # Only these exceptions are converted. KeyboardInterrupt and asyncio.CancelledError
-        # pass through unchanged, so a cancellation never looks like a connection failure.
-        try:
-            response = (self._transport or _default_transport)(request, self._timeout)
-        except (OSError, http.client.HTTPException, ValueError) as error:
-            # No reply: the server may or may not have acted on the request.
-            if _timed_out(error):
-                raise LearningError("TIMEOUT", status=504, retryable=True) from None
-            raise LearningError(
-                "CONNECTION_FAILED", status=503, retryable=True
-            ) from None
-        try:
-            status = response.status
-            if status is None:
-                raise LearningError("CONNECTION_FAILED", status=503, retryable=True)
-            ok = 200 <= status < 300
-            if ok and not expect_body:
-                return Reply(status, True, None)
-            return self._read(response, status, ok, limit, cut_off)
-        finally:
-            close = getattr(response, "close", None)
-            if callable(close):
-                close()
-
-    @staticmethod
-    def _read(
-        response: HttpResponse,
-        status: int,
-        ok: bool,
-        limit: int,
-        cut_off: LearningErrorCode,
-    ) -> Reply:
-        # http.client returns a short read without error when the peer closes before
-        # Content-Length, so compare against the declared length.
-        expected = getattr(response, "length", None)
-        try:
-            raw = response.read(limit + 1)
-        except (OSError, http.client.HTTPException):
-            if ok:
-                raise LearningError(cut_off, status=502, retryable=True) from None
-            return Reply(status, ok, None)
-        if len(raw) > limit:
-            if ok:
-                raise LearningError("RESPONSE_TOO_LARGE", status=502)
-            return Reply(status, ok, None)
-        short = isinstance(expected, int) and len(raw) < expected
-        if ok and (not raw or short):
-            raise LearningError(cut_off, status=502, retryable=True)
-        try:
-            data = json.loads(raw.decode("utf-8"), parse_constant=_refuse_constant)
-        except (ValueError, RecursionError):
-            data = None
-        return Reply(status, ok, data)
-
-
-def _problem(value: object) -> tuple[str | None, bool | None]:
-    # A Problem carries code and retryable at the top; a REST error nests them in "error".
-    # Only an uppercase code is kept; free text never is.
+def _metadata(value: object) -> tuple[str | None, bool | None]:
     if not isinstance(value, dict):
         return None, None
     code = value.get("code")
@@ -242,26 +120,233 @@ def _problem(value: object) -> tuple[str | None, bool | None]:
 
 
 def refusal(reply: Reply) -> LearningError:
-    """The error for a refused request, with the server's own code when it sent a plain one."""
-    server_code, retryable = _problem(reply.data)
-    if server_code is None and retryable is None and isinstance(reply.data, dict):
-        server_code, retryable = _problem(reply.data.get("error"))
-    conflict = reply.status == 409 and server_code == "IDEMPOTENCY_KEY_CONFLICT"
-    # The ATIF export of a Trajectory that is still open (retry after it seals), or too big.
-    code: LearningErrorCode = "REQUEST_REFUSED"
-    if conflict:
-        code = "IDEMPOTENCY_KEY_CONFLICT"
-    elif (reply.status, server_code) in (
-        (409, "TRAJECTORY_NOT_SEALED"),
-        (413, "TRAJECTORY_ATIF_TOO_LARGE"),
-    ):
-        code = server_code  # type: ignore[assignment]
-    if retryable is None:
-        # Without the server's flag, only a timeout, rate limit or server failure may pass later.
-        retryable = reply.status in (408, 429) or reply.status >= 500
-    return LearningError(
-        code,
-        status=reply.status,
-        retryable=retryable and not conflict,
-        server_code=server_code,
+    """The error for a refused request. Only a plain uppercase server code is kept."""
+    code, retryable = _metadata(reply.data)
+    if code is None and retryable is None and isinstance(reply.data, dict):
+        code, retryable = _metadata(reply.data.get("error"))
+    public = code_for(reply.status, code)
+    by_status = public == "TRAJECTORY_NOT_SEALED" or (
+        public != "NOT_ENTITLED" and (reply.status in (408, 429) or reply.status >= 500)
     )
+    return LearningError(
+        public,
+        status=reply.status,
+        server_code=code,
+        retryable=False
+        if public == "IDEMPOTENCY_CONFLICT"
+        else (retryable if retryable is not None else by_status),
+        request_id=reply.request_id,
+    )
+
+
+def _valid_token(token: object) -> str:
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
+        raise LearningError(
+            "UNAUTHORIZED", detail="The access token function returned an invalid token."
+        )
+    return token
+
+
+def _url(base: str, request: Request) -> tuple[str, dict[str, str]]:
+    params = {key: str(value) for key, value in request.query.items() if value is not None}
+    return base + request.path, params
+
+
+def _headers(token: str, request: Request) -> dict[str, str]:
+    headers = {"authorization": f"Bearer {token}", "accept": "application/json"}
+    if request.body is not None:
+        headers["content-type"] = "application/json"
+    headers.update(request.headers)
+    return headers
+
+
+def _finish(status: int, body: bytes | None, request_id: str | None, ok: bool) -> Reply:
+    data: Any = None
+    if body:
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            data = None
+    return Reply(status=status, ok=ok, data=data, request_id=request_id)
+
+
+def _request_id(response: httpx.Response) -> str | None:
+    value = response.headers.get("x-request-id")
+    return value if value and _REQUEST_ID.fullmatch(value) else None
+
+
+def _oversized(status: int, request_id: str | None) -> LearningError:
+    return LearningError(
+        "INVALID_RESPONSE", status=status, detail="The reply is too large.", request_id=request_id
+    )
+
+
+def _cut_off(status: int, request_id: str | None) -> LearningError:
+    return LearningError(
+        "INVALID_RESPONSE",
+        status=status,
+        retryable=True,
+        detail="The reply was cut off.",
+        request_id=request_id,
+    )
+
+
+def _redirected(response: httpx.Response) -> bool:
+    return 300 <= response.status_code < 400
+
+
+class SyncTransport:
+    """Bounded JSON requests with no redirects, over one httpx.Client."""
+
+    def __init__(
+        self, base: str, token: TokenSource, timeout: float, client: httpx.Client | None
+    ) -> None:
+        self.base = base
+        self._token = token
+        self._timeout = timeout
+        self._client = client or httpx.Client(follow_redirects=False)
+
+    def _bearer(self) -> str:
+        if isinstance(self._token, str):
+            return self._token
+        try:
+            return _valid_token(self._token())
+        except LearningError:
+            raise
+        except Exception:
+            raise LearningError(
+                "UNAUTHORIZED", detail="The access token function failed."
+            ) from None
+
+    def send(self, request: Request) -> Reply:
+        url, params = _url(self.base, request)
+        headers = _headers(self._bearer(), request)
+        content = None if request.body is None else request.body.encode("utf-8")
+        try:
+            with self._client.stream(
+                request.method,
+                url,
+                params=params,
+                headers=headers,
+                content=content,
+                timeout=self._timeout,
+                follow_redirects=False,
+            ) as response:
+                request_id = _request_id(response)
+                if _redirected(response):
+                    raise LearningError(
+                        "INVALID_RESPONSE",
+                        status=response.status_code,
+                        detail="Redirects are refused.",
+                    )
+                ok = response.is_success
+                if request.expect == "none" and ok:
+                    return Reply(response.status_code, True, None, request_id)
+                chunks: list[bytes] = []
+                size = 0
+                try:
+                    for chunk in response.iter_bytes():
+                        size += len(chunk)
+                        if size > request.limit:
+                            if ok:
+                                raise _oversized(response.status_code, request_id)
+                            break
+                        chunks.append(chunk)
+                except httpx.HTTPError:
+                    if ok:
+                        raise _cut_off(response.status_code, request_id) from None
+                body = b"".join(chunks)
+                if ok and not body:
+                    raise _cut_off(response.status_code, request_id)
+                return _finish(response.status_code, body, request_id, ok)
+        except LearningError:
+            raise
+        except httpx.TimeoutException:
+            raise LearningError("TIMEOUT", retryable=True) from None
+        except httpx.HTTPError:
+            raise LearningError("NETWORK_ERROR", retryable=True) from None
+
+    def close(self) -> None:
+        self._client.close()
+
+
+class AsyncTransport:
+    """The async twin of SyncTransport, over one httpx.AsyncClient."""
+
+    def __init__(
+        self,
+        base: str,
+        token: AsyncTokenSource,
+        timeout: float,
+        client: httpx.AsyncClient | None,
+    ) -> None:
+        self.base = base
+        self._token = token
+        self._timeout = timeout
+        self._client = client or httpx.AsyncClient(follow_redirects=False)
+
+    async def _bearer(self) -> str:
+        if isinstance(self._token, str):
+            return self._token
+        try:
+            value = self._token()
+            if inspect.isawaitable(value):
+                value = await value
+            return _valid_token(value)
+        except LearningError:
+            raise
+        except Exception:
+            raise LearningError(
+                "UNAUTHORIZED", detail="The access token function failed."
+            ) from None
+
+    async def send(self, request: Request) -> Reply:
+        url, params = _url(self.base, request)
+        headers = _headers(await self._bearer(), request)
+        content = None if request.body is None else request.body.encode("utf-8")
+        try:
+            async with self._client.stream(
+                request.method,
+                url,
+                params=params,
+                headers=headers,
+                content=content,
+                timeout=self._timeout,
+                follow_redirects=False,
+            ) as response:
+                request_id = _request_id(response)
+                if _redirected(response):
+                    raise LearningError(
+                        "INVALID_RESPONSE",
+                        status=response.status_code,
+                        detail="Redirects are refused.",
+                    )
+                ok = response.is_success
+                if request.expect == "none" and ok:
+                    return Reply(response.status_code, True, None, request_id)
+                chunks: list[bytes] = []
+                size = 0
+                try:
+                    async for chunk in response.aiter_bytes():
+                        size += len(chunk)
+                        if size > request.limit:
+                            if ok:
+                                raise _oversized(response.status_code, request_id)
+                            break
+                        chunks.append(chunk)
+                except httpx.HTTPError:
+                    if ok:
+                        raise _cut_off(response.status_code, request_id) from None
+                body = b"".join(chunks)
+                if ok and not body:
+                    raise _cut_off(response.status_code, request_id)
+                return _finish(response.status_code, body, request_id, ok)
+        except LearningError:
+            raise
+        except httpx.TimeoutException:
+            raise LearningError("TIMEOUT", retryable=True) from None
+        except httpx.HTTPError:
+            raise LearningError("NETWORK_ERROR", retryable=True) from None
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
