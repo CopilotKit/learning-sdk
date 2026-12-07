@@ -524,13 +524,16 @@ it("erases with a Project key and reports the 403 for a subject that other sourc
   const fetcher = vi
     .fn<typeof fetch>()
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
-    .mockResolvedValueOnce(Response.json({ code: "FORBIDDEN", retryable: false }, { status: 403 }));
+    .mockResolvedValueOnce(
+      Response.json({ code: "ORG_ACCESS_DENIED", retryable: false }, { status: 403 }),
+    );
   const client = createEvidenceClient({ ...config, apiKey: "project-key", fetch: fetcher });
   await client.eraseSubject("mine");
+  // The code is what a local App API sends for this case.
   await expect(client.eraseSubject("shared")).rejects.toMatchObject({
     code: "REQUEST_REFUSED",
     status: 403,
-    serverCode: "FORBIDDEN",
+    serverCode: "ORG_ACCESS_DENIED",
     retryable: false,
   });
   for (const [, init] of fetcher.mock.calls)
