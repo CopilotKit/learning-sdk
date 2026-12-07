@@ -147,7 +147,12 @@ const metrics = await learning.readMetrics("checkout", { start: "2026-01-01T00:0
 const skill = await learning.readSkillDraft("checkout");           // { files, filesDigest }
 const graph = await learning.readProjectGraph({ limit: 100 });      // pin later pages with graph.revision
 const trajectories = await learning.listTrajectories({ closed: true });
+for await (const event of learning.iterateTrajectoryEvents(trajectories.items[0].trajectoryId))
+  console.log(event.position);                                     // pins `through` for you
+const { bundles } = await learning.readTrajectoryAtif(trajectoryId); // ATIF v1.8, one bundle per run
 ```
+
+`readTrajectoryAtif` reads a closed, sealed Trajectory as ATIF (`getProjectTrajectory` with `format=atif`) and checks each bundle with `parseAtifBundle`, so `exportAtif(bundle)` can pack it. An open Trajectory, or one whose seal is not stored yet, throws `TRAJECTORY_NOT_SEALED` (retryable: read again after the capture finishes). An export over 32 runs or 8 MiB throws `TRAJECTORY_ATIF_TOO_LARGE`: read the events instead. The history list of events ends with `hasMore: false` and a `null` `nextCursor`. The server keeps a cursor after the last page, but the SDK drops it so a walk ends. A `since` page keeps its cursor, so you can poll from it.
 
 Lists return `{ items, nextCursor }`. `paginate` follows the cursor to the end and refuses a cursor that repeats. A few lists name their array differently on the wire (`citations`, `entries`, `records`, and the manifest's `ranges`). The SDK always returns it as `items`.
 

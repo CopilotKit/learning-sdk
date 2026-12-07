@@ -217,6 +217,9 @@ export interface TrajectoryRecord {
 /**
  * One page of a Trajectory's events. `items` are the records (`records` on the wire).
  * `throughCursor` pins later history pages to the first page's end. `hasMore` is true while more remain.
+ * The server keeps sending a cursor after the last history page. Here a history page with
+ * `hasMore: false` has `nextCursor: null`, so it ends a walk. A `since` page keeps its cursor,
+ * which is what a poll resumes from, including after an empty page.
  */
 export interface TrajectoryEventsPage extends Page<TrajectoryRecord> {
   throughCursor: string | null;
@@ -261,7 +264,7 @@ export function createLearningClient(config: LearningClientConfig) {
   const workflow = (id: string) => `${learning}/workflows/${segment(id, "workflowId")}`;
   const paging = (options: PageOptions = {}) => ({ cursor: options.cursor, limit: options.limit });
 
-  return {
+  const client = {
     /** `listWorkflows` */
     listWorkflows: async (options?: PageOptions): Promise<Page<Workflow>> =>
       read(`${learning}/workflows`, paging(options), options?.signal, (data) =>
@@ -454,11 +457,35 @@ export function createLearningClient(config: LearningClientConfig) {
             typeof hasMore !== "boolean"
           )
             throw invalidResponse();
-          return { ...page, throughCursor, hasMore };
+          const ended = options.mode !== "since" && !hasMore;
+          return { ...page, nextCursor: ended ? null : page.nextCursor, throughCursor, hasMore };
         },
         16 * MiB,
       ),
+    /**
+     * Every event of a Trajectory in history order. The walk pins `through` to the first page's
+     * end, so events that arrive later do not move it. Pass `order: "desc"` for newest first.
+     */
+    iterateTrajectoryEvents: async function* (
+      trajectoryId: string,
+      options: Omit<PageOptions, "cursor"> & { order?: "asc" | "desc" } = {},
+    ): AsyncGenerator<TrajectoryRecord, void, undefined> {
+      let through: string | undefined;
+      let cursor: string | undefined;
+      do {
+        const page: TrajectoryEventsPage = await client.listTrajectoryEvents(trajectoryId, {
+          ...options,
+          mode: "history",
+          ...(cursor === undefined ? {} : { cursor }),
+          ...(through === undefined ? {} : { through }),
+        });
+        yield* page.items;
+        through ??= page.throughCursor ?? undefined;
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor !== undefined);
+    },
   };
+  return client;
 }
 
 export type LearningClient = ReturnType<typeof createLearningClient>;

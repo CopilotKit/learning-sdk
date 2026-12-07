@@ -196,6 +196,58 @@ it("sends the Trajectory filters and returns the Learning object of a summary", 
   });
 });
 
+// The server keeps a cursor on the last history page and on every since page.
+const record = (id: string) => ({
+  eventId: id,
+  trajectoryId: "t1",
+  position: id,
+  persistedAt: "2026-01-01T00:00:00Z",
+  event: {},
+});
+const eventsReply = (ids: string[], hasMore: boolean) =>
+  Response.json({
+    records: ids.map(record),
+    nextCursor: `after-${ids.at(-1) ?? "none"}`,
+    throughCursor: "through-3",
+    hasMore,
+  });
+
+it("ends a history walk on the last page and keeps the cursor of a since poll", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementationOnce(async () => eventsReply(["1"], false))
+    .mockImplementationOnce(async () => eventsReply([], false))
+    .mockImplementationOnce(async () => eventsReply(["1"], true));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  expect((await client.listTrajectoryEvents("t1")).nextCursor).toBeNull();
+  const poll = await client.listTrajectoryEvents("t1", { mode: "since", cursor: "c" });
+  expect(poll).toMatchObject({ items: [], nextCursor: "after-none", hasMore: false });
+  expect((await client.listTrajectoryEvents("t1", { limit: 1 })).nextCursor).toBe("after-1");
+});
+
+it("iterates every event with the first page's through cursor, as the server needs", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    const cursor = url.searchParams.get("cursor") ?? "";
+    if (cursor && url.searchParams.get("through") !== "through-3")
+      throw new Error("later pages must carry through");
+    return (
+      { "": eventsReply(["1", "2"], true), "after-2": eventsReply(["3"], false) }[cursor] ??
+      eventsReply([], false)
+    );
+  });
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  const ids: string[] = [];
+  for await (const event of client.iterateTrajectoryEvents("t1", { limit: 2 }))
+    ids.push(event.eventId);
+  expect(ids).toEqual(["1", "2", "3"]);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(Object.fromEntries(where(fetcher, 0).url.searchParams)).toEqual({
+    limit: "2",
+    mode: "history",
+  });
+});
+
 const atifBundle = {
   trajectory: {
     schema_version: "ATIF-v1.8",
