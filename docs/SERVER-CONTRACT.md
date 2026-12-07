@@ -21,7 +21,7 @@ The SDK follows the Learning operations in `api-design/openapi.yaml` on Intellig
 | Errors | RFC 9457 Problem with `code` and `retryable` at the top. `serverCode` is kept only when it is a plain uppercase code. `409` plus `IDEMPOTENCY_KEY_CONFLICT` is `IDEMPOTENCY_KEY_CONFLICT`. Everything else refused is `REQUEST_REFUSED`, with `retryable` from the server, or from the status (408, 429 and 5xx) when it sends none. | all |
 | Field limits | The server owns them. The SDK checks only what protects the digest and the URL: non-empty strings, a batch ID and an `idempotencyKey` that are safe as a header (1 to 128 visible ASCII), content of at most 1 MiB of well-formed UTF-8, and a body of at most 3 MiB. | `submitEvidenceBatch` |
 | Reply caps | A reply over 1 MiB (4 MiB for the graph, 16 MiB for events and Skill files) is `RESPONSE_TOO_LARGE`. These are the SDK's caps. | all reads |
-| Formats | The server accepts `recording-interpretation`. The SDK does not offer it. | `submitEvidenceBatch` |
+| Formats | `ag-ui`, `atif`, `claude-code`, `codex` and `otlp`. The server no longer lists `recording-interpretation`. | `submitEvidenceBatch` |
 
 ## Credentials
 
