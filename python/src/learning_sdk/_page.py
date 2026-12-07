@@ -23,7 +23,8 @@ def parse_page(data: object, key: str = "items") -> Page:
     if (
         not isinstance(data, dict)
         or not isinstance(data.get(key), list)
-        or not (data.get("nextCursor") is None or isinstance(data["nextCursor"], str))
+        or "nextCursor" not in data
+        or not (data["nextCursor"] is None or isinstance(data["nextCursor"], str))
     ):
         raise invalid_response()
     return cast(Page, {"items": data[key], "nextCursor": data["nextCursor"]})

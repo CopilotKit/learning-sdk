@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlsplit
 
 from fake_intelligence import FakeIntelligence, json_reply
 from learning_sdk import LearningClient, LearningError, paginate
@@ -409,6 +410,111 @@ class TrajectoryEventPagingTest(unittest.TestCase):
         )
 
 
+def _project_insight(insight_id, workflow_id):
+    return dict(
+        LOCATOR,
+        insightId=insight_id,
+        workflowId=workflow_id,
+        kind="procedure",
+        finding=f"finding {insight_id}",
+        sourceEventIds=["e1"],
+        assessorVersion="assessor-1",
+        graphRevision=1,
+    )
+
+
+class ProjectInsightsTest(unittest.TestCase):
+    def serve(self, reply):
+        server = FakeIntelligence(reply)
+        self.addCleanup(server.close)
+        client = LearningClient(
+            app_api_url=server.url,
+            organization_id="org",
+            project_id="42",
+            api_key="test-token",
+        )
+        return server, client
+
+    def test_reads_one_page_with_a_null_workflow_for_unnamed_work(self):
+        items = [_project_insight("i1", "checkout"), _project_insight("i2", None)]
+        server, client = self.serve(
+            json_reply(200, {"items": items, "nextCursor": "c2"})
+        )
+        self.assertEqual(
+            client.list_project_insights(cursor="c1", limit=2),
+            {"items": items, "nextCursor": "c2"},
+        )
+        self.assertEqual(server.requests[0]["method"], "GET")
+        self.assertEqual(
+            server.requests[0]["path"], f"{LEARNING}/insights?cursor=c1&limit=2"
+        )
+
+    def test_encodes_the_filter_and_cursor_as_query_parameters(self):
+        server, client = self.serve(json_reply(200, {"items": [], "nextCursor": None}))
+        client.list_project_insights(workflow_id="a b&c=d", cursor="x/y+z=", limit=100)
+        client.list_project_insights()
+        query = parse_qs(urlsplit(server.requests[0]["path"]).query)
+        self.assertEqual(
+            query, {"workflowId": ["a b&c=d"], "cursor": ["x/y+z="], "limit": ["100"]}
+        )
+        self.assertNotIn("&c=d&", server.requests[0]["path"])
+        self.assertEqual(server.requests[1]["path"], f"{LEARNING}/insights")
+
+    def test_iterates_to_the_last_page_cursor_with_the_same_filter_and_limit(self):
+        pages = {
+            "": {
+                "items": [_project_insight("i1", "w"), _project_insight("i2", "w")],
+                "nextCursor": "after-i2",
+            },
+            # An empty page in the middle is not the end.
+            "after-i2": {"items": [], "nextCursor": "after-i2b"},
+            "after-i2b": {"items": [_project_insight("i3", "w")], "nextCursor": None},
+        }
+
+        def reply(handler: BaseHTTPRequestHandler) -> None:
+            cursor = parse_qs(urlsplit(handler.path).query).get("cursor", [""])[0]
+            json_reply(200, pages[cursor])(handler)
+
+        server, client = self.serve(reply)
+        ids = [
+            i["insightId"]
+            for i in client.iterate_project_insights(workflow_id="w", limit=2)
+        ]
+        self.assertEqual(ids, ["i1", "i2", "i3"])
+        self.assertEqual(
+            [r["path"] for r in server.requests],
+            [
+                f"{LEARNING}/insights?workflowId=w&limit=2",
+                f"{LEARNING}/insights?workflowId=w&cursor=after-i2&limit=2",
+                f"{LEARNING}/insights?workflowId=w&cursor=after-i2b&limit=2",
+            ],
+        )
+
+    def test_refuses_a_walk_whose_cursor_repeats(self):
+        _, client = self.serve(json_reply(200, {"items": [], "nextCursor": "same"}))
+        with self.assertRaisesRegex(LearningError, "^INVALID_RESPONSE$"):
+            list(client.iterate_project_insights())
+
+    def test_maps_a_denied_caller_a_missing_license_and_a_bad_reply(self):
+        server, client = self.serve(json_reply(200, {}))
+        for status, code in [
+            (403, "ORG_ACCESS_DENIED"),
+            (503, "MARKETPLACE_LICENSE_REQUIRED"),
+            (400, "VALIDATION_ERROR"),
+        ]:
+            server.reply = json_reply(status, {"code": code, "retryable": False})
+            with self.assertRaises(LearningError) as caught:
+                client.list_project_insights()
+            error = caught.exception
+            self.assertEqual(
+                (error.code, error.status, error.server_code, error.retryable),
+                ("REQUEST_REFUSED", status, code, False),
+            )
+        server.reply = json_reply(200, {"items": [_project_insight("i1", None)]})
+        with self.assertRaisesRegex(LearningError, "^INVALID_RESPONSE$"):
+            client.list_project_insights()
+
+
 class AtifReadTest(unittest.TestCase):
     def setUp(self):
         self.server = FakeIntelligence(json_reply(200, {}))
@@ -492,6 +598,7 @@ class ProjectKeyTest(unittest.TestCase):
             lambda: client.list_occurrences("w"),
             lambda: client.read_workflow_evidence("w"),
             lambda: client.list_insights("w"),
+            client.list_project_insights,
             lambda: client.read_metrics("w"),
             lambda: client.read_skill_draft("w"),
             lambda: client.read_skill_checkpoint("w", version=1, files_digest="d"),

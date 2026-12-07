@@ -6,7 +6,7 @@ from typing import Any, Literal, TypedDict, cast
 
 from ._errors import LearningError
 from ._http import Credential, Transport, segment
-from ._page import Page, invalid_response, parse_page
+from ._page import Page, invalid_response, paginate, parse_page
 from ._project import MIB, Project
 
 
@@ -69,6 +69,12 @@ class Insight(EvidenceLocator):
     sourceEventIds: list[str]
     assessorVersion: str
     graphRevision: int
+
+
+class ProjectInsight(Insight):
+    """An Insight in the Project-wide list. ``workflowId`` is None for unnamed work."""
+
+    workflowId: str | None
 
 
 class WorkflowMetricBucket(TypedDict):
@@ -340,6 +346,34 @@ class LearningClient:
                 f"{self._workflow(workflow_id)}/insights",
                 {"cursor": cursor, "limit": limit},
             )
+        )
+
+    def list_project_insights(
+        self,
+        *,
+        workflow_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> Page:
+        """``listProjectInsights``: every current Insight of the Project that a readable
+        assessment backs, including Insights about unnamed work (``workflowId`` None), ordered by
+        ``insightId``. ``workflow_id`` keeps one Workflow's Insights. A cursor is bound to the
+        filter and ``limit`` it came from, so send the same ones with it. ``nextCursor`` is None
+        on the last page."""
+        return parse_page(
+            self._read(
+                f"{self._learning}/insights",
+                {"workflowId": workflow_id, "cursor": cursor, "limit": limit},
+            )
+        )
+
+    def iterate_project_insights(
+        self, *, workflow_id: str | None = None, limit: int | None = None
+    ) -> Iterator[ProjectInsight]:
+        """Every current Project Insight, page by page, with the same ``workflow_id`` and
+        ``limit`` on each page as the server's cursor requires. Stops at the last page."""
+        return paginate(
+            self.list_project_insights, workflow_id=workflow_id, limit=limit
         )
 
     def read_metrics(
