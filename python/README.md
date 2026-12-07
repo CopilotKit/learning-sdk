@@ -90,7 +90,7 @@ health = evidence.read_source_health("checkout")
 evidence.erase_subject(session.user_id, idempotency_key="erase-user-9")
 ```
 
-The call carries an `Idempotency-Key`. Pass your own to retry after an uncertain failure, or let the SDK send a random one. A repeat request keeps the first erasure time. The server does not accept a Project key for erasure yet, so give `api_key` a function that returns a user, CLI or federated token with `learning-evidence:delete` ([server gaps](../docs/SERVER-CONTRACT.md)).
+The call carries an `Idempotency-Key`. Pass your own to retry after an uncertain failure, or let the SDK send a random one. A repeat request keeps the first erasure time. A Project key can erase a subject only when every source that holds the subject belongs to a Project key of the same Project. If a Recording or a source a person owns also holds the subject, the server answers `403` (`REQUEST_REFUSED`), because erasure applies to the whole Project. Use a function that returns a user, CLI or federated token with `learning-evidence:delete` for that case.
 
 ### Handle errors and retries
 
@@ -120,4 +120,4 @@ graph = learning.read_project_graph(limit=100)  # pin later pages with graph["re
 trajectories = learning.list_trajectories(closed=True)
 ```
 
-Lists return `{"items", "nextCursor"}`. A few lists name their array differently on the wire (`citations`, `entries`, `records`, and the manifest's `ranges`). The SDK always returns it as `items`. The server accepts a user, CLI or federated token for these reads, not a Project key, so give `api_key` a token provider ([server gaps](../docs/SERVER-CONTRACT.md)).
+Lists return `{"items", "nextCursor"}`. A few lists name their array differently on the wire (`citations`, `entries`, `records`, and the manifest's `ranges`). The SDK always returns it as `items`. A Project key reads these for its own Project, so `api_key` can be the same key that submits evidence. It never reads a Recording. A user, CLI or federated token works too, through a function that returns it.

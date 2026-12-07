@@ -439,6 +439,22 @@ class EvidenceReadsTest(unittest.TestCase):
             self.client.erase_subject("u", idempotency_key="bad key")
         self.assertEqual(len(self.server.requests), 2)
 
+    def test_erases_with_a_project_key_and_reports_a_403_for_a_shared_subject(self):
+        # A Project key may erase only a subject that its own sources hold. A subject that a
+        # Recording or a person's source also holds is a 403.
+        self.server.reply = no_content
+        self.client.erase_subject("mine")
+        self.server.reply = json_reply(403, {"code": "FORBIDDEN", "retryable": False})
+        with self.assertRaises(LearningError) as caught:
+            self.client.erase_subject("shared")
+        error = caught.exception
+        self.assertEqual(
+            (error.code, error.status, error.server_code, error.retryable),
+            ("REQUEST_REFUSED", 403, "FORBIDDEN", False),
+        )
+        for request in self.server.requests:
+            self.assertEqual(request["headers"]["Authorization"], "Bearer test-key")
+
     def test_maps_erasure_refusals(self):
         cases = [
             (403, {"code": "FORBIDDEN", "retryable": False}, "REQUEST_REFUSED", False),

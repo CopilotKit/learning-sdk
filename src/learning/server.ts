@@ -193,9 +193,9 @@ const object =
  * Reads of the Learning output for one Project: Workflows, Insights, Skills, the Project Graph
  * and Trajectories. Every method is a GET and throws LearningError.
  *
- * Auth follows the server's per-operation rules (docs/SERVER-CONTRACT.md). Recordings are never
- * exposed here. Hand the client a token provider (`apiKey: () => token`) for a user, CLI or
- * federated access token.
+ * A Project key reads these for its own Project, as do user, CLI and federated tokens (pass a
+ * token provider, `apiKey: () => token`). A Project key never reads a Recording, and the SDK
+ * has no Recording reads (docs/SERVER-CONTRACT.md).
  */
 export function createLearningClient(config: LearningClientConfig) {
   const { root, read } = createProject(config);

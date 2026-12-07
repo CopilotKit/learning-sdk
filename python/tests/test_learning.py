@@ -289,6 +289,46 @@ class LearningReadsTest(unittest.TestCase):
             )
 
 
+class ProjectKeyTest(unittest.TestCase):
+    def test_reads_every_learning_output_with_a_project_key(self):
+        body = {
+            "items": [], "entries": [], "records": [], "citations": [],
+            "nextCursor": None, "revision": 1, "throughCursor": None, "hasMore": False,
+            "total": 0, "completionRate": None, "correctionRate": None,
+            "workflowId": "w", "version": 1, "files": {}, "filesDigest": None,
+            "reviewerId": "r", "trajectoryId": "t", "endUserId": "u", "eventCount": 0,
+            "acceptance": "accepted", "mergedInto": None, "source": None,
+        }  # fmt: skip
+        server = FakeIntelligence(json_reply(200, body))
+        self.addCleanup(server.close)
+        client = LearningClient(
+            app_api_url=server.url,
+            organization_id="org",
+            project_id="42",
+            api_key="project-key",
+        )
+        reads = [
+            client.list_workflows,
+            lambda: client.read_workflow("w"),
+            lambda: client.read_workflow_acceptance("w"),
+            lambda: client.list_occurrences("w"),
+            lambda: client.read_workflow_evidence("w"),
+            lambda: client.list_insights("w"),
+            lambda: client.read_metrics("w"),
+            lambda: client.read_skill_draft("w"),
+            lambda: client.read_skill_checkpoint("w", version=1, files_digest="d"),
+            client.read_project_graph,
+            client.list_trajectories,
+            lambda: client.read_trajectory("t"),
+            lambda: client.list_trajectory_events("t"),
+        ]
+        for read in reads:
+            read()
+        self.assertEqual(len(server.requests), len(reads))
+        for request in server.requests:
+            self.assertEqual(request["headers"]["Authorization"], "Bearer project-key")
+
+
 class PaginateTest(unittest.TestCase):
     def test_walks_every_page_through_an_empty_one_over_http(self):
         pages = {

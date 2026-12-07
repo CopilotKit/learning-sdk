@@ -348,9 +348,10 @@ class EvidenceClient:
     ) -> None:
         """Erase an end user from Learning (``eraseEvidenceSubject``).
 
-        The server requires a user, service or federated credential with
-        ``learning-evidence:delete``. It does not accept a Project key today, so that call
-        fails with ``REQUEST_REFUSED`` (see docs/SERVER-CONTRACT.md).
+        A Project key may erase a subject only when every source that holds it belongs to a
+        Project key of the same Project. If a Recording or a person's source also holds it,
+        the server answers 403 (``REQUEST_REFUSED``). A user, CLI or federated token with
+        ``learning-evidence:delete`` has no such limit.
 
         The call carries an ``Idempotency-Key``. To retry after an uncertain failure, pass the
         same ``idempotency_key`` again. A fresh random key is used when you pass none. A repeat

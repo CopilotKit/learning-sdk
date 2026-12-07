@@ -1,6 +1,6 @@
 # Server contract
 
-The SDK follows the Learning operations in `api-design/openapi.yaml` on Intelligence branch `ship/c-a` (commit `564ae07`), which is v2-conformant. This page lists what the SDK relies on, by `operationId`, and what the server does not yet provide. Every request is built in `src/evidence/server.ts`, `src/learning/server.ts` and `src/capture/server.ts` in Node, and in `_evidence.py`, `_learning.py` and `_grant.py` in Python. All of them send through the shared request core, `src/api.ts` and `_http.py`.
+The SDK follows the Learning operations in `api-design/openapi.yaml` on Intelligence branch `ship/c-d` (commit `15fdbc569`), which is v2-conformant. This page lists what the SDK relies on, by `operationId`, and what the server does not yet provide. Every request is built in `src/evidence/server.ts`, `src/learning/server.ts` and `src/capture/server.ts` in Node, and in `_evidence.py`, `_learning.py` and `_grant.py` in Python. All of them send through the shared request core, `src/api.ts` and `_http.py`.
 
 ## What the SDK sends and reads
 
@@ -30,9 +30,9 @@ Federated access tokens carry the actions `learning-workflows:read|create|update
 | Reads | Project key | User session, CLI credential, federated token |
 | --- | --- | --- |
 | Evidence reads, submit, source access (`learning-evidence:*`) | yes | yes |
-| Erase a subject | no | yes |
-| Workflows, Insights, Skills, Project Graph (`learning-workflows:read`, `learning-skills:read`, `learning-graph:read`) | no | yes |
-| Trajectories (`trajectories:read`) | no | yes |
+| Erase a subject (`learning-evidence:delete`) | yes, only a subject that every holding source (all Project-key sources of this Project) holds. Otherwise `403`. | yes |
+| Workflows, Insights, Skills, Project Graph (`learning-workflows:read`, `learning-skills:read`, `learning-graph:read`) | yes, never a Recording | yes |
+| Trajectories (`trajectories:read`) | yes | yes |
 | Trajectory capture grant | yes (only a Project key) | no |
 
 The SDK has no Recording reads and never requests a recordings route.
@@ -41,10 +41,8 @@ The SDK has no Recording reads and never requests a recordings route.
 
 These are the places where the server does not yet give the SDK what the plan [10.1.4] and [10.1.5] expect. The SDK is written for the target and fails with `REQUEST_REFUSED` (403) until the server changes.
 
-1. **A Project key cannot read Learning output.** `listWorkflows`, `readWorkflow`, `readWorkflowAcceptance`, `listOccurrences`, `readWorkflowEvidence`, `listInsights`, `readMetrics`, `readSkillDraft`, `readSkillCheckpoint` and `readProjectGraph` list `managedSession`, `selfHostedSession`, `productCredential`, `serviceToken` and `federatedAccessToken` as security, not `runtimeApiKey`. `listProjectTrajectories`, `getProjectTrajectory` and `listTrajectoryEvents` omit `runtimeApiKey` and `serviceToken` too. [10.1.4] says a Project key reads Workflows, Insights, Skills, the Project Graph and Trajectories. Until then, `createLearningClient` needs a token provider for a user, CLI or federated token.
-2. **A Project key cannot erase a subject.** `eraseEvidenceSubject` omits `runtimeApiKey`, and its description says "A project key cannot erase subjects". [10.1.5] wants the key that submitted the data to erase what it submitted. If the server adds it, it should accept `runtimeApiKey` and limit the erasure to what that Project's sources submitted, with `403` for anything else. The SDK needs no change.
-3. **No ATIF export of a Trajectory.** `getProjectTrajectory` and `listTrajectoryEvents` have no `format=atif`. The SDK skipped it. Add it when the server ships it.
-4. **No `trajectories:read` in the federated action list.** The plan lists the `learning-*` actions only, but the trajectory reads require `trajectories:read`. Confirm that a workload token can carry it.
-5. **Join conflict and denial codes are not documented.** `issueTrajectoryGrant` points at the generic `Conflict` and `TrajectoriesDisabled` responses. The SDK maps `TRAJECTORY_CLOSED`, `TRAJECTORY_APP_USER_CONFLICT`, `TRAJECTORIES_NOT_ENABLED`, `TRAJECTORIES_ENTITLEMENT_UNAVAILABLE` and `MARKETPLACE_LICENSE_REQUIRED` from the server's error registry, which the spec does not list.
-6. **Stale descriptions in the spec.** `readEvidenceRevision` still says to use `nextAfterRange` as `afterRange`, and `readEvidenceEvents` still describes a zero-based offset. The schemas are right and the SDK follows them.
-7. **Not covered by the SDK.** Skills are read per Workflow (`readSkillDraft`, `readSkillCheckpoint`). There is no project-wide Skills list or Insights list in the v2 Learning operations, only the older runtime routes. Evals, release destinations and `readInsightToolChoice` have operations, but the SDK reads none of them yet.
+1. **No ATIF export of a Trajectory.** `getProjectTrajectory` and `listTrajectoryEvents` have no `format=atif`. The SDK skipped it. Add it when the server ships it.
+2. **No `trajectories:read` in the federated action list.** The plan lists the `learning-*` actions only, but the trajectory reads require `trajectories:read`. Confirm that a workload token can carry it.
+3. **Join conflict and denial codes are not documented.** `issueTrajectoryGrant` points at the generic `Conflict` and `TrajectoriesDisabled` responses. The SDK maps `TRAJECTORY_CLOSED`, `TRAJECTORY_APP_USER_CONFLICT`, `TRAJECTORIES_NOT_ENABLED`, `TRAJECTORIES_ENTITLEMENT_UNAVAILABLE` and `MARKETPLACE_LICENSE_REQUIRED` from the server's error registry, which the spec does not list.
+4. **Stale descriptions in the spec.** `readEvidenceRevision` still says to use `nextAfterRange` as `afterRange`, and `readEvidenceEvents` still describes a zero-based offset. The schemas are right and the SDK follows them.
+5. **Not covered by the SDK.** Skills are read per Workflow (`readSkillDraft`, `readSkillCheckpoint`). There is no project-wide Skills list or Insights list in the v2 Learning operations, only the older runtime routes. Evals, release destinations and `readInsightToolChoice` have operations, but the SDK reads none of them yet.

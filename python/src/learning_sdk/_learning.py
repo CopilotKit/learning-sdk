@@ -180,9 +180,10 @@ class LearningClient:
     """Read the Learning output for one Project: Workflows, Insights, Skills, the Project Graph
     and Trajectories.
 
-    Every method is a GET and raises ``LearningError``. Auth follows the server's
-    per-operation rules (docs/SERVER-CONTRACT.md). There are no Recording reads. Give
-    ``api_key`` a function that returns a user, CLI or federated access token. Each call blocks
+    Every method is a GET and raises ``LearningError``. A Project key reads these for its
+    own Project, as do user, CLI and federated tokens (pass a function that returns the token).
+    A Project key never reads a Recording, and there are no Recording reads here
+    (docs/SERVER-CONTRACT.md). Each call blocks
     for up to ``timeout`` seconds. In an async framework, call it with ``asyncio.to_thread``.
     """
 
