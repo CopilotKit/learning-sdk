@@ -37,12 +37,26 @@ Federated access tokens carry the actions `learning-workflows:read|create|update
 
 The SDK has no Recording reads and never requests a recordings route.
 
+## ATIF export
+
+`getProjectTrajectory` with `format=atif` returns `{ bundles }`, one ATIF v1.8 document per run, each with a `receipt` and an empty `media`. Node's `readTrajectoryAtif` and Python's `read_trajectory_atif` call it. The SDK reads up to 9 MiB, over the server's 8 MiB cap, and accepts at most 32 bundles.
+
+| Status | `code` | SDK error | Meaning |
+| --- | --- | --- | --- |
+| `409` | `TRAJECTORY_NOT_SEALED` | `TRAJECTORY_NOT_SEALED` (retryable) | The Trajectory is still open, or it is closed and its seal is not stored yet. |
+| `413` | `TRAJECTORY_ATIF_TOO_LARGE` | `TRAJECTORY_ATIF_TOO_LARGE` | The export would be over 32 runs or 8 MiB. |
+| `404` | `TRAJECTORY_NOT_FOUND` | `REQUEST_REFUSED` | Another Project, or the caller cannot read it. |
+
+A closed capture that links no agent run exports `{ "bundles": [] }`. A capture links a run with `thread.linked`, and the server projects that event after it arrives. Sealing before the link lands loses the run: the revision gets the gap `linked_evidence_unavailable`.
+
+## Event paging
+
+`listTrajectoryEvents` sends a `nextCursor` on every page, including the last history page and every `since` page (so a poll can resume). `hasMore` says whether the history window has more. The SDK returns `nextCursor: null` for a history page with `hasMore: false`, so a walk ends, and `iterateTrajectoryEvents` walks history pinned to the first page's `throughCursor`.
+
 ## Server gaps
 
-These are the places where the server does not yet give the SDK what the plan [10.1.4] and [10.1.5] expect. The SDK is written for the target and fails with `REQUEST_REFUSED` (403) until the server changes.
+Checked against `ship/c-d` (`15fdbc569`). Every gap that the first reconciliation listed (Project-key reads, Project-key erase, ATIF export, `trajectories:read` for federated tokens, the join conflict codes and the stale descriptions) is closed in the contract and was exercised against a local App API. What is left:
 
-1. **No ATIF export of a Trajectory.** `getProjectTrajectory` and `listTrajectoryEvents` have no `format=atif`. The SDK skipped it. Add it when the server ships it.
-2. **No `trajectories:read` in the federated action list.** The plan lists the `learning-*` actions only, but the trajectory reads require `trajectories:read`. Confirm that a workload token can carry it.
-3. **Join conflict and denial codes are not documented.** `issueTrajectoryGrant` points at the generic `Conflict` and `TrajectoriesDisabled` responses. The SDK maps `TRAJECTORY_CLOSED`, `TRAJECTORY_APP_USER_CONFLICT`, `TRAJECTORIES_NOT_ENABLED`, `TRAJECTORIES_ENTITLEMENT_UNAVAILABLE` and `MARKETPLACE_LICENSE_REQUIRED` from the server's error registry, which the spec does not list.
-4. **Stale descriptions in the spec.** `readEvidenceRevision` still says to use `nextAfterRange` as `afterRange`, and `readEvidenceEvents` still describes a zero-based offset. The schemas are right and the SDK follows them.
-5. **Not covered by the SDK.** Skills are read per Workflow (`readSkillDraft`, `readSkillCheckpoint`). There is no project-wide Skills list or Insights list in the v2 Learning operations, only the older runtime routes. Evals, release destinations and `readInsightToolChoice` have operations, but the SDK reads none of them yet.
+1. **No Project-level Insights list.** Insights are read per Workflow (`listInsights`). A Project-level `GET …/learning/insights` list has not landed. When it does, it is one more method on `createLearningClient` and `LearningClient`, with the same page shape.
+2. **Not covered by the SDK.** Skills are read per Workflow (`readSkillDraft`, `readSkillCheckpoint`). There is no project-wide Skills list. Workflow and Skill writes, Evals, Agent releases, graph builds, change subscriptions, recording intakes and `readInsightToolChoice` have operations, but the SDK reads or calls none of them.
+3. **`eraseEvidenceSubject` answers a refused Project key with `ORG_ACCESS_DENIED`.** The contract documents the case as a plain `403`. The SDK treats it as `REQUEST_REFUSED` with `serverCode` set to what the server sent, so no change is needed. A server that moves the code needs no SDK change either.
