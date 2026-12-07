@@ -70,9 +70,20 @@ class Insight(EvidenceLocator):
     graphRevision: int
 
 
-class WorkflowMetrics(TypedDict):
-    """Counts over a time window. A rate is None while ``total`` is 0."""
+class WorkflowMetricBucket(TypedDict):
+    """Counts for one UTC day. ``start`` is the day's first instant."""
 
+    start: str
+    total: int
+    completionKnown: int
+    completed: int
+    completionUnknown: int
+    correctionKnown: int
+    corrected: int
+    correctionUnknown: int
+
+
+class _WorkflowTotals(TypedDict):
     total: int
     completionKnown: int
     completed: int
@@ -82,6 +93,13 @@ class WorkflowMetrics(TypedDict):
     correctionUnknown: int
     completionRate: float | None
     correctionRate: float | None
+
+
+class WorkflowMetrics(_WorkflowTotals, total=False):
+    """Counts over a time window. A rate is None while ``total`` is 0. ``buckets`` is present
+    with ``bucket="day"``: one entry per UTC day the window touches, empty days included."""
+
+    buckets: list[WorkflowMetricBucket]
 
 
 class SkillDraft(TypedDict):
@@ -120,7 +138,20 @@ class ProjectGraphPage(Page):
     revision: int
 
 
-class TrajectorySummary(TypedDict):
+class _TrajectoryLearningBase(TypedDict):
+    workflows: list[dict[str, str]]
+    outcome: Literal["complete", "incomplete", "unknown"] | None
+    correction: Literal["corrected", "uncorrected", "unknown"] | None
+
+
+class TrajectoryLearning(_TrajectoryLearningBase, total=False):
+    """What Learning knows about a live-captured Trajectory. Absent means unknown, not empty.
+    ``evals`` is never sent to a Project key."""
+
+    evals: list[dict[str, Any]]
+
+
+class _TrajectoryBase(TypedDict):
     trajectoryId: str
     projectId: str
     endUserId: str
@@ -132,6 +163,10 @@ class TrajectorySummary(TypedDict):
     eventCount: int
     droppedCount: int
     rejectedCount: int
+
+
+class TrajectorySummary(_TrajectoryBase, total=False):
+    learning: TrajectoryLearning
 
 
 class TrajectoryRecord(TypedDict):
@@ -294,14 +329,20 @@ class LearningClient:
         *,
         start: str | datetime | None = None,
         end: str | datetime | None = None,
+        bucket: Literal["day"] | None = None,
     ) -> WorkflowMetrics:
-        """``readMetrics``: counts from ``start`` (inclusive) to ``end`` (exclusive)."""
+        """``readMetrics``: counts from ``start`` (inclusive) to ``end`` (exclusive).
+        ``bucket="day"`` adds per-day ``buckets`` and needs both times, at most 366 days apart."""
         return cast(
             WorkflowMetrics,
             _object(
                 self._read(
                     f"{self._workflow(workflow_id)}/metrics",
-                    {"start": _timestamp(start), "end": _timestamp(end)},
+                    {
+                        "start": _timestamp(start),
+                        "end": _timestamp(end),
+                        "bucket": bucket,
+                    },
                 ),
                 "total",
                 "completionRate",
@@ -368,16 +409,29 @@ class LearningClient:
         *,
         closed: bool = False,
         search: str | None = None,
+        workflow_id: str | None = None,
+        eval_suite_id: str | None = None,
+        outcome: Literal["complete", "incomplete", "unknown", "unassessed"]
+        | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
         cursor: str | None = None,
         limit: int | None = None,
     ) -> Page:
-        """``listProjectTrajectories``. ``closed=True`` lists only sealed Trajectories."""
+        """``listProjectTrajectories``. ``closed=True`` lists only sealed Trajectories.
+        ``workflow_id`` and ``outcome`` need ``learning-workflows:read``, ``eval_suite_id`` needs
+        ``learning-evals:read``. ``start`` and ``end`` bound the Trajectory start."""
         return parse_page(
             self._read(
                 f"{self._root}/trajectories",
                 {
                     "closed": "true" if closed else None,
                     "search": search,
+                    "workflowId": workflow_id,
+                    "evalSuiteId": eval_suite_id,
+                    "outcome": outcome,
+                    "start": _timestamp(start),
+                    "end": _timestamp(end),
                     "cursor": cursor,
                     "limit": limit,
                 },

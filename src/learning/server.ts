@@ -67,7 +67,22 @@ export interface Insight extends EvidenceLocator {
   graphRevision: number;
 }
 
-/** Counts over a time window. A rate is null while `total` is 0. */
+/** Counts for one UTC day. `start` is the day's first instant. */
+export interface WorkflowMetricBucket {
+  start: string;
+  total: number;
+  completionKnown: number;
+  completed: number;
+  completionUnknown: number;
+  correctionKnown: number;
+  corrected: number;
+  correctionUnknown: number;
+}
+
+/**
+ * Counts over a time window. A rate is null while `total` is 0. `buckets` is present with
+ * `bucket: "day"`: one entry per UTC day the window touches, empty days included.
+ */
 export interface WorkflowMetrics {
   total: number;
   completionKnown: number;
@@ -78,6 +93,7 @@ export interface WorkflowMetrics {
   correctionUnknown: number;
   completionRate: number | null;
   correctionRate: number | null;
+  buckets?: WorkflowMetricBucket[];
 }
 
 /** A Skill's files, by path. `filesDigest` is null while the draft has no files. */
@@ -135,6 +151,24 @@ export interface ProjectGraphPage extends Page<GraphEntry> {
   revision: number;
 }
 
+/**
+ * What Learning knows about a Trajectory that was captured live. Absent means unknown, not
+ * empty: the server sends it only with `learning-workflows:read` while Learning is enabled.
+ */
+export interface TrajectoryLearning {
+  workflows: { workflowId: string; name: string }[];
+  /** Shared Eval suites that map one of the Workflows. Never sent to a Project key. */
+  evals?: {
+    suiteId: string;
+    name: string;
+    revision: number;
+    caseCount: number;
+    caseIds: string[];
+  }[];
+  outcome: "complete" | "incomplete" | "unknown" | null;
+  correction: "corrected" | "uncorrected" | "unknown" | null;
+}
+
 export interface TrajectorySummary {
   trajectoryId: string;
   projectId: string;
@@ -151,6 +185,23 @@ export interface TrajectorySummary {
   eventCount: number;
   droppedCount: number;
   rejectedCount: number;
+  learning?: TrajectoryLearning;
+}
+
+/** The filters of `listProjectTrajectories`. */
+export interface TrajectoryFilter {
+  /** Only sealed Trajectories. */
+  closed?: boolean;
+  search?: string;
+  /** Included occurrences of this Workflow (needs `learning-workflows:read`). */
+  workflowId?: string;
+  /** Workflows mapped by this shared Eval suite (needs `learning-evals:read`). */
+  evalSuiteId?: string;
+  /** Needs `learning-workflows:read`. `unassessed` has no included occurrence. */
+  outcome?: "complete" | "incomplete" | "unknown" | "unassessed";
+  /** Start of the Trajectory, inclusive and exclusive. */
+  start?: string | Date;
+  end?: string | Date;
 }
 
 export interface TrajectoryRecord {
@@ -250,14 +301,26 @@ export function createLearningClient(config: LearningClientConfig) {
       read(`${workflow(workflowId)}/insights`, paging(options), options?.signal, (data) =>
         parsePage<Insight>(data),
       ),
-    /** `readMetrics`: completion and correction counts, for `start` (inclusive) to `end` (exclusive). */
+    /**
+     * `readMetrics`: completion and correction counts, for `start` (inclusive) to `end`
+     * (exclusive). `bucket: "day"` adds per-day `buckets` and needs both times, at most 366 days apart.
+     */
     readMetrics: async (
       workflowId: string,
-      options: { start?: string | Date; end?: string | Date; signal?: AbortSignal } = {},
+      options: {
+        start?: string | Date;
+        end?: string | Date;
+        bucket?: "day";
+        signal?: AbortSignal;
+      } = {},
     ): Promise<WorkflowMetrics> =>
       read(
         `${workflow(workflowId)}/metrics`,
-        { start: timestamp(options.start, "start"), end: timestamp(options.end, "end") },
+        {
+          start: timestamp(options.start, "start"),
+          end: timestamp(options.end, "end"),
+          bucket: options.bucket,
+        },
         options.signal,
         object<WorkflowMetrics>("total", "completionRate", "correctionRate"),
       ),
@@ -307,11 +370,20 @@ export function createLearningClient(config: LearningClientConfig) {
 
     /** `listProjectTrajectories`. `closed: true` lists only sealed Trajectories. */
     listTrajectories: async (
-      options: PageOptions & { closed?: boolean; search?: string } = {},
+      options: PageOptions & TrajectoryFilter = {},
     ): Promise<Page<TrajectorySummary>> =>
       read(
         `${root}/trajectories`,
-        { ...paging(options), closed: options.closed ? "true" : undefined, search: options.search },
+        {
+          ...paging(options),
+          closed: options.closed ? "true" : undefined,
+          search: options.search,
+          workflowId: options.workflowId,
+          evalSuiteId: options.evalSuiteId,
+          outcome: options.outcome,
+          start: timestamp(options.start, "start"),
+          end: timestamp(options.end, "end"),
+        },
         options.signal,
         (data) => parsePage<TrajectorySummary>(data),
       ),

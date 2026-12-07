@@ -410,10 +410,40 @@ it("reads a manifest with its ranges, a page of events and one event by its nati
   expect(where(fetcher, 0).url.pathname).toBe(
     `${evidence}/sources/importer/trajectories/session%3A1/revisions/revision-1`,
   );
+  expect(where(fetcher, 0).url.searchParams.has("include")).toBe(false);
   expect((await client.readEvents(locator, { limit: 100 })).items).toEqual([event]);
   expect(where(fetcher, 1).url.pathname).toMatch(/\/revisions\/revision-1\/events$/);
   expect(await client.readEvent(locator, "evt/1")).toMatchObject({ offset: 0, id: "evt/1" });
   expect(where(fetcher, 2).url.searchParams.get("eventId")).toBe("evt/1");
+});
+
+it("asks for the batch metadata of a revision with include=metadata", async () => {
+  const metadata = { agent: { name: "agent", version: "1", extra: { title: "T" } } };
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+    Response.json({
+      batchId: "b",
+      sourceId: "importer",
+      trajectoryId: "session:1",
+      revisionId: "revision-1",
+      eventCount: 1,
+      sha256: "0".repeat(64),
+      rangeStart: 0,
+      cutoff: "2026-01-01T00:00:00Z",
+      gaps: [],
+      format: "atif",
+      converterVersion: "1",
+      ranges: [],
+      nextCursor: null,
+      metadata,
+    }),
+  );
+  const client = createEvidenceClient({ ...config, fetch: fetcher });
+  const manifest = await client.readRevision(
+    { sourceId: "importer", trajectoryId: "session:1", revisionId: "revision-1" },
+    { include: "metadata" },
+  );
+  expect(manifest.metadata).toEqual(metadata);
+  expect(where(fetcher).url.searchParams.get("include")).toBe("metadata");
 });
 
 it("lists sources and reads one source's health", async () => {

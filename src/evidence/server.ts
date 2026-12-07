@@ -76,7 +76,12 @@ export interface EvidenceRange extends EvidenceRevisionSummary {
  * A sealed revision. `items` holds one page of the producing ranges (`ranges` on the wire) and
  * `nextCursor` pages through them. The summary fields describe the whole revision.
  */
-export interface EvidenceManifest extends EvidenceRevisionSummary, Page<EvidenceRange> {}
+export interface EvidenceManifest extends EvidenceRevisionSummary, Page<EvidenceRange> {
+  /** With `include: "metadata"`: the producing agent of an `atif` upload, null for other formats. */
+  metadata?: {
+    agent: { name: string; version: string; extra: Record<string, unknown> | null };
+  } | null;
+}
 
 export interface EvidenceEvent {
   id: string;
@@ -217,15 +222,26 @@ export function createEvidenceClient(config: EvidenceClientConfig) {
         options.signal,
         (data) => parsePage(data),
       ),
-    /** The manifest lists its producing ranges one page at a time. */
-    readRevision: async (at: RevisionLocator, options?: PageOptions): Promise<EvidenceManifest> =>
-      read(revisionPath(at), paging(options), options?.signal, (data) => {
-        if (!record(data) || typeof data.revisionId !== "string") throw invalidResponse();
-        // The wire names the page `ranges`. It is `items` here, like every other list.
-        const { ranges: _ranges, ...summary } = data;
-        const { items, nextCursor } = parsePage<EvidenceRange>(data, "ranges");
-        return { ...(summary as unknown as EvidenceRevisionSummary), items, nextCursor };
-      }),
+    /**
+     * The manifest lists its producing ranges one page at a time. `include: "metadata"` adds the
+     * producing agent of an `atif` upload.
+     */
+    readRevision: async (
+      at: RevisionLocator,
+      options?: PageOptions & { include?: "metadata" },
+    ): Promise<EvidenceManifest> =>
+      read(
+        revisionPath(at),
+        { ...paging(options), include: options?.include },
+        options?.signal,
+        (data) => {
+          if (!record(data) || typeof data.revisionId !== "string") throw invalidResponse();
+          // The wire names the page `ranges`. It is `items` here, like every other list.
+          const { ranges: _ranges, ...summary } = data;
+          const { items, nextCursor } = parsePage<EvidenceRange>(data, "ranges");
+          return { ...(summary as unknown as EvidenceRevisionSummary), items, nextCursor };
+        },
+      ),
     readEvents: async (at: RevisionLocator, options?: PageOptions): Promise<Page<EvidenceEvent>> =>
       read(
         `${revisionPath(at)}/events`,
