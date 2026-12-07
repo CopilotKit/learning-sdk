@@ -1,5 +1,3 @@
-import { parseTrajectoryEvent } from "learning-sdk";
-import { exportAtif, ingestAtif } from "learning-sdk/atif";
-import { createTrajectoryCapture } from "learning-sdk/capture";
+import { createCapture, LearningError } from "learning-sdk/browser";
 
-export { createTrajectoryCapture, exportAtif, ingestAtif, parseTrajectoryEvent };
+export { createCapture, LearningError };

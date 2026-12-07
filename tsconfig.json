@@ -3,20 +3,23 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": [
-      "ES2022",
-      "DOM",
-      "DOM.Iterable"
-    ],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "skipLibCheck": true,
-    "verbatimModuleSyntax": true
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "paths": {
+      "@learning-sdk/core": ["./packages/core/src/index.ts"],
+      "@learning-sdk/core/internal": ["./packages/core/src/internal.ts"],
+      "@learning-sdk/server": ["./packages/server/src/index.ts"],
+      "@learning-sdk/browser": ["./packages/browser/src/index.ts"],
+      "@learning-sdk/atif": ["./packages/atif/src/index.ts"],
+      "learning-sdk": ["./packages/learning-sdk/src/index.ts"],
+      "learning-sdk/browser": ["./packages/learning-sdk/src/browser.ts"]
+    }
   },
-  "include": [
-    "src",
-    "tests"
-  ]
+  "include": ["packages/*/src", "tests"]
 }

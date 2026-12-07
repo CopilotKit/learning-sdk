@@ -3,9 +3,11 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
 
-const bundle = async (entry) => {
+const entry = new URL("../packages/browser/dist/index.js", import.meta.url).pathname;
+
+test("the browser bundle stays under 10 KB gzipped", async () => {
   const { outputFiles } = await build({
-    entryPoints: [new URL(entry, import.meta.url).pathname],
+    entryPoints: [entry],
     bundle: true,
     minify: true,
     format: "esm",
@@ -14,25 +16,22 @@ const bundle = async (entry) => {
   });
   const [file] = outputFiles;
   assert.ok(file);
-  return { raw: file.contents.length, gzip: gzipSync(file.contents).length };
-};
-
-test("the browser capture bundle stays under 20 KB gzipped", async () => {
-  const { raw, gzip } = await bundle("../src/capture/index.ts");
-  console.log(`browser capture bundle: ${raw} B minified, ${gzip} B gzipped`);
-  assert.ok(gzip < 20 * 1024, `${gzip} B gzipped is over 20 KB`);
+  const gzip = gzipSync(file.contents).length;
+  console.log(`browser bundle: ${file.contents.length} B minified, ${gzip} B gzipped`);
+  assert.ok(gzip < 10 * 1024, `${gzip} B gzipped is over 10 KB`);
 });
 
-test("the browser capture bundle includes no server-only or validation library code", async () => {
-  const { outputFiles } = await build({
-    entryPoints: [new URL("../src/capture/index.ts", import.meta.url).pathname],
+test("the browser bundle has no Node, validation or server code", async () => {
+  const { outputFiles, metafile } = await build({
+    entryPoints: [entry],
     bundle: true,
     format: "esm",
     platform: "browser",
     write: false,
-    metafile: false,
+    metafile: true,
   });
-  const text = new TextDecoder().decode(outputFiles[0]?.contents);
-  for (const forbidden of ["node_modules/zod", "node_modules/effect", "node_modules/xstate"])
-    assert.ok(!text.includes(forbidden), `bundle includes ${forbidden}`);
+  const inputs = Object.keys(metafile.inputs).join("\n");
+  for (const forbidden of ["zod", "fflate", "packages/server", "packages/atif", "node:"])
+    assert.ok(!inputs.includes(forbidden), `bundle includes ${forbidden}`);
+  assert.ok(outputFiles[0]);
 });

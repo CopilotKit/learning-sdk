@@ -1,0 +1,46 @@
+{
+  "name": "learning-sdk",
+  "version": "0.1.0",
+  "description": "The Learning SDK: capture product events and read what CopilotKit Learning found.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/CopilotKit/learning-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/CopilotKit/learning-sdk/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CopilotKit/learning-sdk.git",
+    "directory": "packages/learning-sdk"
+  },
+  "engines": {
+    "node": "^20.19.6 || >=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@learning-sdk/atif": "workspace:*",
+    "@learning-sdk/browser": "workspace:*",
+    "@learning-sdk/core": "workspace:*",
+    "@learning-sdk/server": "workspace:*"
+  },
+  "sideEffects": false
+}
