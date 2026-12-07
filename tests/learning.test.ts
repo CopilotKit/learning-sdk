@@ -552,6 +552,7 @@ it("reads every Learning output with a Project key, as the contract's runtimeApi
     () => client.listOccurrences("w"),
     () => client.readWorkflowEvidence("w"),
     () => client.listInsights("w"),
+    () => client.listProjectInsights(),
     () => client.readMetrics("w"),
     () => client.readSkillDraft("w"),
     () => client.readSkillCheckpoint("w", { version: 1, filesDigest: "d" }),
@@ -622,4 +623,110 @@ it("passes the caller's limit and signal on every page of paginate", async () =>
     .mockResolvedValueOnce({ items: [], nextCursor: null } as never);
   for await (const _ of paginate(list, { limit: 3, signal })) void _;
   expect(list.mock.calls).toEqual([[{ limit: 3, signal }], [{ limit: 3, signal, cursor: "n" }]]);
+});
+
+const projectInsight = (id: string, workflowId: string | null) => ({
+  insightId: id,
+  workflowId,
+  kind: "procedure",
+  finding: `finding ${id}`,
+  sourceEventIds: ["e1"],
+  assessorVersion: "assessor-1",
+  graphRevision: 1,
+  ...locator,
+});
+
+it("reads one page of Project Insights, with a null Workflow for unnamed work", async () => {
+  const items = [projectInsight("i1", "checkout"), projectInsight("i2", null)];
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ items, nextCursor: "c2" }));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  expect(await client.listProjectInsights({ cursor: "c1", limit: 2 })).toEqual({
+    items,
+    nextCursor: "c2",
+  });
+  const request = where(fetcher);
+  expect(request.method).toBe("GET");
+  expect(request.url.pathname).toBe(`${learning}/insights`);
+});
+
+it("encodes the Project Insights filter, cursor and limit as query parameters", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => Response.json({ items: [], nextCursor: null }));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  await client.listProjectInsights({ workflowId: "a b&c=d", cursor: "x/y+z=", limit: 100 });
+  await client.listProjectInsights();
+  const first = where(fetcher, 0).url.searchParams;
+  expect(Object.fromEntries(first)).toEqual({
+    workflowId: "a b&c=d",
+    cursor: "x/y+z=",
+    limit: "100",
+  });
+  expect(where(fetcher, 0).url.search).not.toContain("&c=d&");
+  expect(where(fetcher, 1).url.search).toBe("");
+});
+
+it("iterates every Project Insight to the server's last-page cursor, with the same filter and limit", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    const cursor = url.searchParams.get("cursor") ?? "";
+    const pages: Record<string, unknown> = {
+      "": { items: [projectInsight("i1", "w"), projectInsight("i2", "w")], nextCursor: "after-i2" },
+      // An empty page in the middle is not the end.
+      "after-i2": { items: [], nextCursor: "after-i2b" },
+      "after-i2b": { items: [projectInsight("i3", "w")], nextCursor: null },
+    };
+    return Response.json(pages[cursor] ?? { items: [], nextCursor: null });
+  });
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  const ids: string[] = [];
+  for await (const insight of client.iterateProjectInsights({ workflowId: "w", limit: 2 }))
+    ids.push(insight.insightId);
+  expect(ids).toEqual(["i1", "i2", "i3"]);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  for (const [index, cursor] of [undefined, "after-i2", "after-i2b"].entries()) {
+    const params = Object.fromEntries(where(fetcher, index).url.searchParams);
+    expect(params).toEqual({ workflowId: "w", limit: "2", ...(cursor ? { cursor } : {}) });
+  }
+});
+
+it("refuses a Project Insights walk whose cursor repeats", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => Response.json({ items: [], nextCursor: "same" }));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  await expect(async () => {
+    for await (const _ of client.iterateProjectInsights()) void _;
+  }).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+});
+
+it("maps Project Insights refusals: a denied caller, a missing license and a bad reply", async () => {
+  const refuse = (status: number, code: string, retryable: boolean) =>
+    Response.json({ code, retryable }, { status });
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(refuse(403, "ORG_ACCESS_DENIED", false))
+    .mockResolvedValueOnce(refuse(503, "MARKETPLACE_LICENSE_REQUIRED", false))
+    .mockResolvedValueOnce(refuse(400, "VALIDATION_ERROR", false))
+    .mockResolvedValueOnce(Response.json({ items: [projectInsight("i1", null)] }));
+  const client = createLearningClient({ ...config, fetch: fetcher });
+  await expect(client.listProjectInsights()).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 403,
+    serverCode: "ORG_ACCESS_DENIED",
+    retryable: false,
+  });
+  await expect(client.listProjectInsights()).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 503,
+    serverCode: "MARKETPLACE_LICENSE_REQUIRED",
+  });
+  await expect(client.listProjectInsights({ cursor: "stale" })).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 400,
+    serverCode: "VALIDATION_ERROR",
+  });
+  await expect(client.listProjectInsights()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
 });

@@ -1,6 +1,13 @@
 import { type AtifBundle, parseAtifBundle } from "../atif/index.js";
 import { LearningError } from "../errors.js";
-import { invalidResponse, type Page, type PageOptions, parsePage, record } from "../page.js";
+import {
+  invalidResponse,
+  type Page,
+  type PageOptions,
+  paginate,
+  parsePage,
+  record,
+} from "../page.js";
 import { createProject, invalidRequest, type ProjectConfig, segment } from "../project.js";
 
 export type { Credential } from "../api.js";
@@ -67,6 +74,14 @@ export interface Insight extends EvidenceLocator {
   sourceEventIds: string[];
   assessorVersion: string;
   graphRevision: number;
+}
+
+/**
+ * An Insight in the Project-wide list. `workflowId` is null for Insights about unnamed work, which
+ * belong to no Workflow.
+ */
+export interface ProjectInsight extends Insight {
+  workflowId: string | null;
 }
 
 /** Counts for one UTC day. `start` is the day's first instant. */
@@ -311,6 +326,31 @@ export function createLearningClient(config: LearningClientConfig) {
       read(`${workflow(workflowId)}/insights`, paging(options), options?.signal, (data) =>
         parsePage<Insight>(data),
       ),
+    /**
+     * `listProjectInsights`: every current Insight of the Project that a readable assessment
+     * backs, including Insights about unnamed work (`workflowId: null`), ordered by `insightId`.
+     * `workflowId` keeps one Workflow's Insights. A cursor is bound to the filter and `limit` it
+     * came from, so send the same ones with it. `nextCursor` is null on the last page.
+     */
+    listProjectInsights: async (
+      options: PageOptions & { workflowId?: string } = {},
+    ): Promise<Page<ProjectInsight>> =>
+      read(
+        `${learning}/insights`,
+        { ...paging(options), workflowId: options.workflowId },
+        options.signal,
+        (data) => parsePage<ProjectInsight>(data),
+      ),
+    /**
+     * Every current Project Insight, page by page. Keeps `workflowId` and `limit` the same on
+     * each page, as the server's cursor requires, and stops at the last page.
+     */
+    iterateProjectInsights: (
+      options: Omit<PageOptions, "cursor"> & { workflowId?: string } = {},
+    ): AsyncGenerator<ProjectInsight, void, undefined> => {
+      const { workflowId, ...paged } = options;
+      return paginate((page) => client.listProjectInsights({ ...page, workflowId }), paged);
+    },
     /**
      * `readMetrics`: completion and correction counts, for `start` (inclusive) to `end`
      * (exclusive). `bucket: "day"` adds per-day `buckets` and needs both times, at most 366 days apart.
