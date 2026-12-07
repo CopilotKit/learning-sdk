@@ -488,6 +488,25 @@ it("authorizes a source and records or withdraws the contributor's consent", asy
   });
 });
 
+it("erases with a Project key and reports the 403 for a subject that other sources hold", async () => {
+  // eraseEvidenceSubject accepts a Project key, but only for subjects held by that Project's key
+  // sources. A subject that also appears in a Recording or in a person's source is a 403.
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({ code: "FORBIDDEN", retryable: false }, { status: 403 }));
+  const client = createEvidenceClient({ ...config, apiKey: "project-key", fetch: fetcher });
+  await client.eraseSubject("mine");
+  await expect(client.eraseSubject("shared")).rejects.toMatchObject({
+    code: "REQUEST_REFUSED",
+    status: 403,
+    serverCode: "FORBIDDEN",
+    retryable: false,
+  });
+  for (const [, init] of fetcher.mock.calls)
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer project-key");
+});
+
 it("erases an end user with the same credential that submitted their data", async () => {
   const fetcher = vi
     .fn<typeof fetch>()

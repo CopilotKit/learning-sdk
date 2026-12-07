@@ -308,6 +308,55 @@ it("asks a token provider on every request, for a user or federated token", asyn
   expect(() => createLearningClient({ ...config, projectId: "proj" })).toThrow("INVALID_CONFIG");
 });
 
+it("reads every Learning output with a Project key, as the contract's runtimeApiKey allows", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () =>
+    Response.json({
+      items: [],
+      entries: [],
+      records: [],
+      nextCursor: null,
+      revision: 1,
+      throughCursor: null,
+      hasMore: false,
+      total: 0,
+      completionRate: null,
+      correctionRate: null,
+      workflowId: "w",
+      version: 1,
+      files: {},
+      filesDigest: null,
+      reviewerId: "r",
+      trajectoryId: "t",
+      endUserId: "u",
+      eventCount: 0,
+      acceptance: "accepted",
+      mergedInto: null,
+      source: null,
+      citations: [],
+    }),
+  );
+  const client = createLearningClient({ ...config, apiKey: "project-key", fetch: fetcher });
+  const reads = [
+    () => client.listWorkflows(),
+    () => client.readWorkflow("w"),
+    () => client.readWorkflowAcceptance("w"),
+    () => client.listOccurrences("w"),
+    () => client.readWorkflowEvidence("w"),
+    () => client.listInsights("w"),
+    () => client.readMetrics("w"),
+    () => client.readSkillDraft("w"),
+    () => client.readSkillCheckpoint("w", { version: 1, filesDigest: "d" }),
+    () => client.readProjectGraph(),
+    () => client.listTrajectories(),
+    () => client.readTrajectory("t"),
+    () => client.listTrajectoryEvents("t"),
+  ];
+  for (const read of reads) await read();
+  expect(fetcher).toHaveBeenCalledTimes(reads.length);
+  for (const [, init] of fetcher.mock.calls)
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer project-key");
+});
+
 it("walks every page with paginate, through an empty page and over a real HTTP server", async () => {
   const pages: Record<string, unknown> = {
     "": { items: [{ workflowId: "a" }], nextCursor: "c1" },
