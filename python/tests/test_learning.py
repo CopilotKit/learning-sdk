@@ -357,6 +357,58 @@ ATIF_BUNDLE = dict(
 )
 
 
+def _events_reply(ids, has_more):
+    # The server keeps a cursor on the last history page and on every since page.
+    records = [
+        dict(eventId=i, trajectoryId="t1", position=i, persistedAt="x", event={})
+        for i in ids
+    ]
+    return {
+        "records": records,
+        "nextCursor": f"after-{ids[-1] if ids else 'none'}",
+        "throughCursor": "through-3",
+        "hasMore": has_more,
+    }
+
+
+class TrajectoryEventPagingTest(unittest.TestCase):
+    def serve(self, reply):
+        server = FakeIntelligence(reply)
+        self.addCleanup(server.close)
+        return server, LearningClient(
+            app_api_url=server.url,
+            organization_id="org",
+            project_id="42",
+            api_key="k",
+        )
+
+    def test_ends_a_history_walk_and_keeps_the_cursor_of_a_since_poll(self):
+        server, client = self.serve(json_reply(200, _events_reply(["1"], False)))
+        self.assertIsNone(client.list_trajectory_events("t1")["nextCursor"])
+        server.reply = json_reply(200, _events_reply([], False))
+        poll = client.list_trajectory_events("t1", mode="since", cursor="c")
+        self.assertEqual(poll["nextCursor"], "after-none")
+        server.reply = json_reply(200, _events_reply(["1"], True))
+        self.assertEqual(client.list_trajectory_events("t1")["nextCursor"], "after-1")
+
+    def test_iterates_every_event_with_the_first_pages_through_cursor(self):
+        def reply(handler: BaseHTTPRequestHandler) -> None:
+            if "cursor=after-2" in handler.path:
+                assert "through=through-3" in handler.path
+                json_reply(200, _events_reply(["3"], False))(handler)
+            else:
+                json_reply(200, _events_reply(["1", "2"], True))(handler)
+
+        server, client = self.serve(reply)
+        ids = [e["eventId"] for e in client.iterate_trajectory_events("t1", limit=2)]
+        self.assertEqual(ids, ["1", "2", "3"])
+        self.assertEqual(len(server.requests), 2)
+        self.assertEqual(
+            server.requests[0]["path"],
+            f"{PROJECT}/trajectories/t1/events?mode=history&limit=2",
+        )
+
+
 class AtifReadTest(unittest.TestCase):
     def setUp(self):
         self.server = FakeIntelligence(json_reply(200, {}))

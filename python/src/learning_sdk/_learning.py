@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any, Literal, TypedDict, cast
 
@@ -194,7 +195,10 @@ class TrajectoryRecord(TypedDict):
 
 class TrajectoryEventsPage(Page):
     """``items`` are the records (``records`` on the wire). ``throughCursor`` pins later history
-    pages to the first page's end. ``hasMore`` is true while more remain."""
+    pages to the first page's end. ``hasMore`` is true while more remain. The server keeps
+    sending a cursor after the last history page. Here a history page with ``hasMore`` false has
+    ``nextCursor`` None, so it ends a walk. A ``since`` page keeps its cursor, which is what a
+    poll resumes from, including after an empty page."""
 
     throughCursor: str | None
     hasMore: bool
@@ -523,7 +527,40 @@ class LearningClient:
             through_cursor is None or isinstance(through_cursor, str)
         ) or not isinstance(data.get("hasMore"), bool):
             raise invalid_response()
+        ended = mode != "since" and not data["hasMore"]
         return cast(
             TrajectoryEventsPage,
-            {**page, "throughCursor": through_cursor, "hasMore": data["hasMore"]},
+            {
+                **page,
+                "nextCursor": None if ended else page["nextCursor"],
+                "throughCursor": through_cursor,
+                "hasMore": data["hasMore"],
+            },
         )
+
+    def iterate_trajectory_events(
+        self,
+        trajectory_id: str,
+        *,
+        order: Literal["asc", "desc"] | None = None,
+        limit: int | None = None,
+    ) -> Iterator[TrajectoryRecord]:
+        """Every event of a Trajectory in history order. The walk pins ``through`` to the first
+        page's end, so events that arrive later do not move it. Pass ``order="desc"`` for newest
+        first."""
+        through: str | None = None
+        cursor: str | None = None
+        while True:
+            page = self.list_trajectory_events(
+                trajectory_id,
+                mode="history",
+                order=order,
+                through=through,
+                cursor=cursor,
+                limit=limit,
+            )
+            yield from page["items"]
+            through = through or page["throughCursor"]
+            cursor = page["nextCursor"]
+            if cursor is None:
+                return
