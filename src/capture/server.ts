@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit } from "effect";
 import { z } from "zod";
 import { readBoundedJson } from "../bounded-json.js";
+import { SDK_HEADER, sdkHeader } from "../sdk-header.js";
 import { serverEndpoint } from "../server-endpoint.js";
 
 const identity = z
@@ -84,6 +85,7 @@ export function createTrajectoryGrantIssuer(config: {
               authorization: `Bearer ${config.apiKey}`,
               "content-type": "application/json",
               accept: "application/json",
+              [SDK_HEADER]: sdkHeader(),
             },
             body: JSON.stringify(payload.data),
             redirect: "error",

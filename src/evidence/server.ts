@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { readBoundedJson } from "../bounded-json.js";
+import { SDK_HEADER, sdkHeader } from "../sdk-header.js";
 import { serverEndpoint } from "../server-endpoint.js";
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
@@ -84,6 +85,7 @@ export function createEvidenceSubmitter(config: {
           authorization: `Bearer ${config.apiKey}`,
           "content-type": "application/json",
           accept: "application/json",
+          [SDK_HEADER]: sdkHeader(),
         },
         redirect: "error",
         cache: "no-store",

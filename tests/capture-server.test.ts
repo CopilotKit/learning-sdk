@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createTrajectoryGrantIssuer } from "../src/capture/server";
+import { sdkHeader } from "../src/sdk-header";
 
 const id = "92f19764-39bd-490a-81b9-93ef810a7012";
 const config = {
@@ -28,6 +29,7 @@ it("uses the server's Project credential, identity, and configured gateway for a
   expect(String(url)).toBe("https://app.example/api/trajectories/join");
   expect(init?.redirect).toBe("error");
   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-project-credential");
+  expect(new Headers(init?.headers).get("x-learning-sdk")).toBe(sdkHeader());
   expect(JSON.parse(String(init?.body))).toEqual(source);
 });
 

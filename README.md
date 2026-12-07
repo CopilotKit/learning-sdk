@@ -79,6 +79,12 @@ console.log(receipt.revisionId, receipt.eventCount, receipt.sha256);
 
 Use `ag-ui`, `atif`, `claude-code`, `codex`, `otlp`, or `recording-interpretation` according to the file's contents. `atif` takes UTF-8 JSON. Use the ATIF codec separately to exchange a ZIP with attachments. `otlp` here takes a captured OTLP JSON file. For live spans, configure your OpenTelemetry exporter to send them to your installation's collector. After an uncertain upload, retry the same request. Changing the content or metadata for an accepted batch ID raises an HTTP 409 conflict. `eventCount` is the cumulative number of events in the sealed Trajectory revision. One file can add up to 4,096 events. Replaying a batch returns its original revision and count.
 
+## SDK identification
+
+Each HTTP request from the SDK carries an `X-Learning-SDK` header. It names the SDK, its package version and the runtime, for example `learning-sdk-js/0.1.0 (node/22.14.0)` or `learning-sdk-py/0.1.0 (python/3.12.4)`. The JavaScript runtime is `node`, `bun`, `deno` or `browser`. The header holds no user or app data.
+
+In the browser, the grant request to your `runtimeUrl` also sends this header. If that route is on another origin and lists allowed headers for CORS, add `X-Learning-SDK` to the list. The capture WebSocket does not carry the header, because browsers cannot set WebSocket headers and the gateway defines no parameter for it.
+
 ## Migrate capture clients
 
 Change `@copilotkit/learning-sdk/capture`, `/capture/server` and `/atif` imports to the same subpaths of `learning-sdk`. The root `parseTrajectoryEvent` import from `learning-sdk@0.0.1` remains valid. Use `learning-sdk/atif` to exchange ATIF in the new package. Desktop storage and Learning engine integrations are owned by the app and Intelligence.

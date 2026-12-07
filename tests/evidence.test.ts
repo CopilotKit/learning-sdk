@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { createEvidenceSubmitter } from "../src/evidence/server";
+import { sdkHeader } from "../src/sdk-header";
 
 const config = {
   appApiUrl: "https://app.example",
@@ -38,6 +39,7 @@ it("submits verified scope and stable bytes over authenticated HTTP, including a
       "https://app.example/api/v2/organizations/my-org/projects/42/learning-evidence/sources/importer/batches",
     );
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-project-key");
+    expect(new Headers(init?.headers).get("x-learning-sdk")).toBe(sdkHeader());
     expect(init?.redirect).toBe("error");
     const { sourceId: _, ...body } = batch;
     expect(JSON.parse(String(init?.body))).toEqual(body);
