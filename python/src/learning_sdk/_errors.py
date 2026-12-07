@@ -3,42 +3,55 @@ from __future__ import annotations
 from typing import Literal, get_args
 
 # The codes this package raises. docs/ERROR-CODES.md documents each one, and a test keeps this
-# list a subset of that table. The Node package raises a longer list: it also has the capture
-# client, the ATIF codec and the event validator.
+# list equal to the codes that table marks for Python. The browser capture and the ATIF codec
+# raise a few more, in the npm packages only.
 LearningErrorCode = Literal[
     "INVALID_CONFIG",
-    "INVALID_REQUEST",
-    "CREDENTIAL_UNAVAILABLE",
+    "INVALID_ARGUMENT",
+    "UNAUTHORIZED",
+    "FORBIDDEN",
+    "NOT_FOUND",
+    "CONFLICT",
+    "IDEMPOTENCY_CONFLICT",
+    "NOT_ENTITLED",
+    "RATE_LIMITED",
+    "SERVER_ERROR",
     "TIMEOUT",
-    "CONNECTION_FAILED",
+    "NETWORK_ERROR",
     "INVALID_RESPONSE",
-    "INVALID_RECEIPT",
-    "INVALID_GRANT",
-    "RESPONSE_TOO_LARGE",
-    "RECEIPT_UNCONFIRMED",
-    "REQUEST_REFUSED",
-    "IDEMPOTENCY_KEY_CONFLICT",
     "TRAJECTORY_NOT_SEALED",
-    "TRAJECTORY_ATIF_TOO_LARGE",
-    "VALIDATION_ERROR",
-    "RATE_LIMIT_EXCEEDED",
-    "TRAJECTORY_APP_USER_CONFLICT",
+    "TRAJECTORY_TOO_LARGE",
     "TRAJECTORY_CLOSED",
-    "TRAJECTORIES_NOT_ENABLED",
-    "ENTITLEMENT_UNAVAILABLE",
-    "MARKETPLACE_LICENSE_REQUIRED",
 ]
-LEARNING_ERROR_CODES: tuple[str, ...] = get_args(LearningErrorCode)
+
+LEARNING_ERROR_CODES: tuple[LearningErrorCode, ...] = get_args(LearningErrorCode)
+
+_MESSAGES: dict[str, str] = {
+    "INVALID_CONFIG": "The SDK options are invalid.",
+    "INVALID_ARGUMENT": "The arguments are invalid.",
+    "UNAUTHORIZED": "The credential was not accepted.",
+    "FORBIDDEN": "The credential may not do this.",
+    "NOT_FOUND": "Not found.",
+    "CONFLICT": "The request conflicts with the current state.",
+    "IDEMPOTENCY_CONFLICT": "This batch ID was already used with different content.",
+    "NOT_ENTITLED": "This feature is not enabled for the organization.",
+    "RATE_LIMITED": "Too many requests.",
+    "SERVER_ERROR": "Intelligence failed to handle the request.",
+    "TIMEOUT": "No reply before the deadline.",
+    "NETWORK_ERROR": "Intelligence could not be reached.",
+    "INVALID_RESPONSE": "Intelligence sent a reply the SDK cannot use.",
+    "TRAJECTORY_NOT_SEALED": "The Trajectory is not sealed yet.",
+    "TRAJECTORY_TOO_LARGE": "The Trajectory is too large to export as ATIF.",
+    "TRAJECTORY_CLOSED": "The Trajectory is closed.",
+}
 
 
 class LearningError(Exception):
-    """The one error this package raises.
+    """The one error the SDK raises. Switch on ``code``.
 
-    Switch on ``code``. The message is the code, never a response body, a key or a token.
-    ``status`` is the HTTP status of the reply, or the status your own route should return for
-    a failure found before any request. ``retryable`` means the same request, with the same
-    batch ID and bytes, may succeed later. ``server_code`` is the server's own plain uppercase
-    error code, when it sent one.
+    The message is a readable sentence and never holds a response body, a key or a token.
+    ``retryable`` is true when the same call, with the same batch ID or idempotency key, may
+    succeed later.
     """
 
     def __init__(
@@ -48,9 +61,14 @@ class LearningError(Exception):
         status: int | None = None,
         retryable: bool = False,
         server_code: str | None = None,
+        request_id: str | None = None,
+        detail: str | None = None,
     ) -> None:
-        super().__init__(code)
+        base = detail or _MESSAGES.get(code, code)
+        message = base if status is None else f"{base.rstrip('.')} ({status})."
+        super().__init__(message)
         self.code: LearningErrorCode = code
         self.status = status
         self.retryable = retryable
         self.server_code = server_code
+        self.request_id = request_id
