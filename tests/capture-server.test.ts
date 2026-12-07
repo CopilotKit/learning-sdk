@@ -48,6 +48,10 @@ it.each([
   [409, "TRAJECTORY_APP_USER_CONFLICT", "TRAJECTORY_APP_USER_CONFLICT"],
   [409, "SOME_OTHER_CONFLICT", "CONNECTION_FAILED"],
   [503, "TRAJECTORIES_ENTITLEMENT_UNAVAILABLE", "ENTITLEMENT_UNAVAILABLE"],
+  [503, "MARKETPLACE_LICENSE_REQUIRED", "MARKETPLACE_LICENSE_REQUIRED"],
+  [403, "TRAJECTORIES_NOT_ENABLED", "TRAJECTORIES_NOT_ENABLED"],
+  // The contract documents the license denial as 503. A 403 with that code is not a documented reply.
+  [403, "MARKETPLACE_LICENSE_REQUIRED", "CONNECTION_FAILED"],
 ])(
   "preserves scoped denial without exposing upstream body (%i, %s)",
   async (status, upstreamCode, code) => {
