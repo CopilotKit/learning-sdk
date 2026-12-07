@@ -49,6 +49,10 @@ The SDK has no Recording reads and never requests a recordings route.
 
 A closed capture that links no agent run exports `{ "bundles": [] }`. A capture links a run with `thread.linked`, and the server projects that event after it arrives. Sealing before the link lands loses the run: the revision gets the gap `linked_evidence_unavailable`.
 
+## Project Insights
+
+`GET …/learning/insights` pages every current Insight of the Project that a readable assessment backs, ordered by `insightId`, 50 per page by default and 100 at most. `listProjectInsights` returns one page and `iterateProjectInsights` walks them. `nextCursor` is null on the last page. A cursor is bound to the organization, Project, caller, `workflowId` filter and `limit`: a cursor sent with a different filter or limit is `VALIDATION_ERROR` (400), so the iterator keeps both fixed. An unknown query parameter is also a 400. A caller without `learning-workflows:read` (a viewer, for example) gets 403 (`ORG_ACCESS_DENIED`); a Project key may read the list. The license denial is `MARKETPLACE_LICENSE_REQUIRED` (503). Both surface as `REQUEST_REFUSED` with `serverCode` set.
+
 ## Event paging
 
 `listTrajectoryEvents` sends a `nextCursor` on every page, including the last history page and every `since` page (so a poll can resume). `hasMore` says whether the history window has more. The SDK returns `nextCursor: null` for a history page with `hasMore: false`, so a walk ends, and `iterateTrajectoryEvents` walks history pinned to the first page's `throughCursor`.
@@ -57,6 +61,5 @@ A closed capture that links no agent run exports `{ "bundles": [] }`. A capture 
 
 Checked against `ship/c-d` (`15fdbc569`). Every gap that the first reconciliation listed (Project-key reads, Project-key erase, ATIF export, `trajectories:read` for federated tokens, the join conflict codes and the stale descriptions) is closed in the contract and was exercised against a local App API. What is left:
 
-1. **No Project-level Insights list.** Insights are read per Workflow (`listInsights`). A Project-level `GET …/learning/insights` list has not landed. When it does, it is one more method on `createLearningClient` and `LearningClient`, with the same page shape.
-2. **Not covered by the SDK.** Skills are read per Workflow (`readSkillDraft`, `readSkillCheckpoint`). There is no project-wide Skills list. Workflow and Skill writes, Evals, Agent releases, graph builds, change subscriptions, recording intakes and `readInsightToolChoice` have operations, but the SDK reads or calls none of them.
-3. **`eraseEvidenceSubject` answers a refused Project key with `ORG_ACCESS_DENIED`.** The contract documents the case as a plain `403`. The SDK treats it as `REQUEST_REFUSED` with `serverCode` set to what the server sent, so no change is needed. A server that moves the code needs no SDK change either.
+1. **Not covered by the SDK.** Skills are read per Workflow (`readSkillDraft`, `readSkillCheckpoint`). There is no project-wide Skills list. Workflow and Skill writes, Evals, Agent releases, graph builds, change subscriptions, recording intakes and `readInsightToolChoice` have operations, but the SDK reads or calls none of them. `readInsightToolChoice` (`GET …/learning/insights/{insightId}/tool-choice`) is the read half of a review the PM writes with `PUT` and `If-Match`. It is closed to a Project key (`runtimeApiKey` is not in its security list) and returns reviewer state, not Learning output, so it stays out of a read-only client that has no write to pair it with.
+2. **`eraseEvidenceSubject` answers a refused Project key with `ORG_ACCESS_DENIED`.** The contract documents the case as a plain `403`. The SDK treats it as `REQUEST_REFUSED` with `serverCode` set to what the server sent, so no change is needed. A server that moves the code needs no SDK change either.
