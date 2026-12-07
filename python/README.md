@@ -114,6 +114,8 @@ learning = LearningClient(
 for workflow in paginate(learning.list_workflows, limit=50):
     print(workflow["workflowId"], workflow["acceptance"])
 insights = learning.list_insights("checkout")["items"]
+for insight in learning.iterate_project_insights(limit=50):  # every Insight of the Project
+    print(insight["workflowId"], insight["finding"])         # workflowId is None for unnamed work
 metrics = learning.read_metrics("checkout", start="2026-01-01T00:00:00Z")
 skill = learning.read_skill_draft("checkout")  # files, filesDigest
 graph = learning.read_project_graph(limit=100)  # pin later pages with graph["revision"]
@@ -121,6 +123,8 @@ trajectories = learning.list_trajectories(closed=True)
 events = list(learning.iterate_trajectory_events(trajectories["items"][0]["trajectoryId"]))
 atif = learning.read_trajectory_atif(trajectory_id)  # ATIF v1.8, {"bundles": [...]}, one per run
 ```
+
+`list_project_insights(workflow_id=None, cursor=None, limit=None)` returns one page of the Project's current Insights, ordered by `insightId`, and `iterate_project_insights(workflow_id=None, limit=None)` walks them all. An Insight about unnamed work has `workflowId` `None`; pass `workflow_id` to keep one Workflow's. The server binds a cursor to the filter and `limit`, so the iterator sends the same ones on every page.
 
 `read_trajectory_atif` reads a closed, sealed Trajectory as ATIF (`getProjectTrajectory` with `format=atif`). The bundles are plain dicts: this package has no ATIF codec, so it checks only their shape. An open Trajectory, or one whose seal is not stored yet, raises `TRAJECTORY_NOT_SEALED` (retryable: read again after the capture finishes). An export over 32 runs or 8 MiB raises `TRAJECTORY_ATIF_TOO_LARGE`: read the events instead. A history page with `hasMore` false has a `None` `nextCursor`. The server keeps a cursor after the last page, but the SDK drops it so a walk ends. A `since` page keeps its cursor, so you can poll from it.
 
