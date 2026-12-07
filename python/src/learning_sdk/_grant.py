@@ -33,10 +33,9 @@ def _upstream_error(status: int, server_code: str | None) -> LearningError:
         code = server_code  # type: ignore[assignment]
     elif status == 503 and server_code == "TRAJECTORIES_ENTITLEMENT_UNAVAILABLE":
         code = "ENTITLEMENT_UNAVAILABLE"
-    elif status == 403 and server_code in (
-        "TRAJECTORIES_NOT_ENABLED",
-        "MARKETPLACE_LICENSE_REQUIRED",
-    ):
+    elif status == 503 and server_code == "MARKETPLACE_LICENSE_REQUIRED":
+        code = server_code  # type: ignore[assignment]
+    elif status == 403 and server_code == "TRAJECTORIES_NOT_ENABLED":
         code = server_code  # type: ignore[assignment]
     elif status == 429:
         code = "RATE_LIMIT_EXCEEDED"

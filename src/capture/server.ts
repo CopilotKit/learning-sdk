@@ -32,11 +32,8 @@ function upstreamError(status: number, serverCode: string | undefined) {
     return fail(serverCode);
   if (status === 503 && serverCode === "TRAJECTORIES_ENTITLEMENT_UNAVAILABLE")
     return fail("ENTITLEMENT_UNAVAILABLE");
-  if (
-    status === 403 &&
-    (serverCode === "TRAJECTORIES_NOT_ENABLED" || serverCode === "MARKETPLACE_LICENSE_REQUIRED")
-  )
-    return fail(serverCode);
+  if (status === 503 && serverCode === "MARKETPLACE_LICENSE_REQUIRED") return fail(serverCode);
+  if (status === 403 && serverCode === "TRAJECTORIES_NOT_ENABLED") return fail(serverCode);
   if (status === 429) return fail("RATE_LIMIT_EXCEEDED");
   return fail("CONNECTION_FAILED");
 }
