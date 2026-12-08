@@ -120,8 +120,6 @@ jobs:
           ref: ${{ needs.plan.outputs.source_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Use the release scripts of this run's commit
-        run: git checkout "$GITHUB_SHA" -- scripts/release
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -141,6 +139,19 @@ jobs:
           LEARNING_TEST_PYTHON: '3.14'
       - name: Framework capture in Chromium
         run: pnpm exec playwright install --with-deps chromium && pnpm test:frameworks
+
+      # After the tests, so the release commit is tested against its own scripts. A retry must
+      # not publish a different package set from the one the release commit defines.
+      - name: Use the release scripts of this run's commit
+        run: |
+          set -euo pipefail
+          packages() { node --input-type=module -e 'const m = await import(process.cwd() + "/scripts/release/lib.mjs"); console.log(JSON.stringify(m.NPM_PACKAGES));'; }
+          BEFORE=$(packages)
+          git checkout "$GITHUB_SHA" -- scripts/release
+          if [ "$(packages)" != "$BEFORE" ]; then
+            echo "::error::The package list on main differs from the release commit. Release a new patch version instead of retrying."
+            exit 1
+          fi
 
       - name: Pack the npm packages
         id: pack
@@ -170,6 +181,11 @@ jobs:
 
   publish-npm:
     needs: build
+    # A release push and a stable retry run in different workflow groups. This keeps them from
+    # publishing at the same time.
+    concurrency:
+      group: release-publish-npm-${{ needs.build.outputs.mode == 'prerelease' && github.ref || 'stable' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: npm
@@ -211,6 +227,11 @@ jobs:
   publish-python:
     needs: build
     if: needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true'
+    # A release push and a stable retry run in different workflow groups. This keeps them from
+    # publishing at the same time.
+    concurrency:
+      group: release-publish-python-${{ needs.build.outputs.mode == 'prerelease' && github.ref || 'stable' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: pypi
@@ -251,6 +272,11 @@ jobs:
       !cancelled() && needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true' &&
       needs.publish-npm.result == 'success' &&
       (needs.publish-python.result == 'success' || needs.publish-python.result == 'skipped')
+    # A release push and a stable retry run in different workflow groups. This keeps them from
+    # publishing at the same time.
+    concurrency:
+      group: release-github-release-${{ needs.build.outputs.mode == 'prerelease' && github.ref || 'stable' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -290,7 +316,7 @@ jobs:
     needs: [plan, build, publish-npm, publish-python, github-release]
     # A failed plan on a push may be a failed release. Otherwise only stable, real releases notify.
     if: >-
-      always() && (needs.plan.result == 'failure' ||
+      always() && ((needs.plan.result == 'failure' && github.event_name == 'push') ||
         (needs.build.result != 'skipped' &&
           needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true'))
     runs-on: ubuntu-latest
