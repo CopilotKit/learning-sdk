@@ -139,8 +139,6 @@ const skill = await learning.skills.get("checkout");
 const atif = await learning.trajectories.getAtif(trajectoryId);
 ```
 
-The [TypeScript SDK README](packages/learning-sdk/README.md) lists every method.
-
 ## Send agent transcripts
 
 If your agent keeps transcripts, send them from your server and attach them to the user's Trajectory:
