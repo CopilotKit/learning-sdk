@@ -67,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   capture.dispose();
   window.dispatchEvent(new Event("pagehide"));
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   sessionStorage.clear();
 });
@@ -147,8 +148,11 @@ it("drops the old outbox if a reconnect returns a different verified user", asyn
   const alice = await openSocket();
   await ack(alice, 0);
   const oldLog = capture.log.forSession();
+  vi.useFakeTimers();
   alice.drop();
   expect(capture.log("alice.saved")).toBe(true);
+  // Advance through the first reconnect's jittered backoff before waiting for the socket.
+  await vi.advanceTimersByTimeAsync(1_000);
   const bob = await openSocket(1);
   expect(bob.sent[0]?.[2]).toBe("trajectory:t2");
   expect((await ack(bob, 0)).map(({ name }) => name)).toEqual(["page"]);
