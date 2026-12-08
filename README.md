@@ -8,9 +8,9 @@
 
 ### Teach your agents from what your users already do.
 
-<a href="https://www.npmjs.com/package/learning-sdk"><img src="https://img.shields.io/npm/v/learning-sdk?logo=npm&label=npm&logoColor=white&labelColor=232332&color=ABABEF" alt="npm version"></a>
-<a href="https://pypi.org/project/learning-sdk/"><img src="https://img.shields.io/pypi/v/learning-sdk?logo=pypi&label=pypi&logoColor=white&labelColor=232332&color=ABABEF" alt="PyPI version"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ABABEF?labelColor=232332" alt="License: MIT"></a>
+<a href="https://www.npmjs.com/package/learning-sdk"><img src="https://img.shields.io/npm/v/learning-sdk?logo=npm&label=npm&logoColor=white&labelColor=232332&color=785E9F" alt="npm version"></a>
+<a href="https://pypi.org/project/learning-sdk/"><img src="https://img.shields.io/pypi/v/learning-sdk?logo=pypi&label=pypi&logoColor=white&labelColor=232332&color=785E9F" alt="PyPI version"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-785E9F?labelColor=232332" alt="License: MIT"></a>
 
 <a href="https://go.copilotkit.ai/learning-early-access-signup"><img src=".github/assets/early-access.svg" alt="Now in early access. Request access" width="255"></a>
 
