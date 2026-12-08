@@ -750,12 +750,31 @@ it("does not persist tagged media or credential attributes under generic keys", 
     content: JSON.stringify({
       attrs: [
         { key: "api_key", value: "PRIVATE_KEY" },
+        { key: "sessionToken", value: "PRIVATE_SESSION" },
+        { name: "Authorization", value: "Basic PRIVATE_HEADER" },
         { key: "id", value: "visible" },
       ],
       media: [{ type: "image_url", data: "PRIVATE_IMAGE" }],
       generic: { type: "file", url: "https://files.test/PRIVATE_FILE" },
       rawOutput: "PRIVATE_VENDOR_PAYLOAD",
+      messages: [{ id: "thought", role: "reasoning", content: "PRIVATE_REASONING_MESSAGE" }],
     }),
+  });
+  c.send("CUSTOM", {
+    name: "trace",
+    value: {
+      activity: [
+        { type: "REASONING_MESSAGE_CONTENT", messageId: "thought", delta: "PRIVATE_DELTA" },
+        { type: "STATE_SNAPSHOT", snapshot: { notes: "PRIVATE_STATE" } },
+        { type: "RAW", event: { data: "PRIVATE_RAW" } },
+        { type: "TEXT_MESSAGE_CHUNK", role: "developer", delta: "PRIVATE_DEVELOPER" },
+        { type: "TEXT_MESSAGE_START", role: "system", messageId: "system" },
+        { type: "TEXT_MESSAGE_CONTENT", messageId: "system", delta: "PRIVATE_SYSTEM" },
+        { type: "data", mimeType: "image/png", value: "PRIVATE_BYTES" },
+        { type: "url", mimeType: "audio/wav", value: "https://files.test/PRIVATE_AUDIO" },
+      ],
+      status: "captured",
+    },
   });
   c.end();
   const evidence = JSON.stringify(c.rows);
@@ -774,5 +793,36 @@ it("omits oversized or cyclic custom data and continues capture", () => {
   c.send("CUSTOM", { name: "still-observed", value: false });
   c.end();
   expect(c.of("CUSTOM")).toMatchObject([{ name: "still-observed", value: false }]);
-  expect(c.gaps).toContain("Custom event value was unavailable or exceeded the capture limit.");
+  expect(c.gaps).toContain(
+    "Custom event value was unavailable, excluded or exceeded the capture limit.",
+  );
+});
+
+it("distinguishes empty tool results from results whose whole content was excluded", () => {
+  const c = capture();
+  c.start();
+  for (const [id, content] of [
+    ["empty", "{}"],
+    ["empty-array", "[]"],
+    ["private", '{"details":{"password":"PRIVATE_PASSWORD"}}'],
+    ["media", '{"type":"image","source":{"value":"PRIVATE_IMAGE"}}'],
+    ["text", "Bearer PRIVATE_TOKEN"],
+    ["failed", '{"ok":false,"error":{"password":"PRIVATE_ERROR"}}'],
+  ]) {
+    c.send("TOOL_CALL_START", { toolCallId: id, toolCallName: "read" });
+    c.send("TOOL_CALL_END", { toolCallId: id });
+    c.send("TOOL_CALL_RESULT", { messageId: `r-${id}`, toolCallId: id, content });
+  }
+  c.end();
+  expect(c.of("TOOL_CALL_RESULT")).toMatchObject([
+    { toolCallId: "empty", content: "{}" },
+    { toolCallId: "empty-array", content: "[]" },
+    { toolCallId: "failed", content: '{"error":true,"ok":false}' },
+  ]);
+  expect(c.of("CUSTOM")).toMatchObject(
+    ["private", "media", "text"].map((toolCallId) => ({
+      name: "ag-ui.tool-result-omitted",
+      toolCallId,
+    })),
+  );
 });
