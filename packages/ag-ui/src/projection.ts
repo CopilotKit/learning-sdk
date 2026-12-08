@@ -3,15 +3,13 @@ import { createHash } from "node:crypto";
 import {
   boundedReferences,
   type Fields,
-  MAX_REFERENCES,
   object,
   type ProjectionPolicy,
   reference,
   runOutcome,
-  selectScalar,
-  visibleText,
 } from "./projection-fields.js";
-import { createRunStream, type Write, writeResult } from "./projection-stream.js";
+import { projectInput } from "./projection-input.js";
+import { createRunStream, type Write } from "./projection-stream.js";
 
 export type { ProjectionPolicy, ProjectionScalar, RedactionContext } from "./projection-fields.js";
 
@@ -33,13 +31,14 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
     modelFinished: boolean;
     stream: ReturnType<typeof createRunStream>;
   };
-  const allowed =
-    reference(input.runId) && reference(input.threadId) && scope.threadId === input.threadId;
+  const { runId: requestedRunId, threadId } = input;
+  const { userId } = scope;
+  if (!reference(requestedRunId) || !reference(threadId) || scope.threadId !== threadId) {
+    gap("Run identity was invalid.");
+    return { event(_value: unknown) {}, finish(_reason: "complete" | "error" | "cancel") {} };
+  }
   const runs = new Map<string, Run>();
   const started = new Set<string>();
-  const accepted = new Set<string>();
-  const historyNames = new Map<string, string | undefined>();
-  const inputIds: string[] = [];
   let current: Run | undefined;
   let replay = false;
   let ended = false;
@@ -53,8 +52,8 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
       // make the evidence index reject a replay of the same input as an edit.
       const tuple = [
         1,
-        scope.userId,
-        scope.threadId,
+        userId,
+        threadId,
         origin,
         runId ?? null,
         entity,
@@ -71,95 +70,16 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
     };
   }
 
-  function captureInput() {
-    const requested = new Set(
-      scope.inputMessageIds
-        .slice(0, MAX_REFERENCES)
-        .map(reference)
-        .filter((id): id is string => !!id),
-    );
-    if (scope.inputMessageIds.length > MAX_REFERENCES)
-      gap("Accepted message IDs exceeded the capture limit.");
-    const messages = input.messages.slice(-4096);
-    if (messages.length < input.messages.length) gap("Input history lookback was limited.");
-    // Resolve only identity from assistant history. Never read historical arguments or text.
-    for (const msg of [...messages].reverse()) {
-      if (!object(msg) || msg.role !== "assistant" || !Array.isArray(msg.toolCalls)) continue;
-      for (const call of msg.toolCalls.slice(0, MAX_REFERENCES)) {
-        if (!object(call) || call.type !== "function" || !object(call.function)) continue;
-        const id = reference(call.id);
-        const name = reference(call.function.name);
-        if (!id || !name) continue;
-        if (historyNames.has(id)) {
-          if (historyNames.get(id) !== name) historyNames.set(id, undefined);
-        } else if (historyNames.size < MAX_REFERENCES) {
-          historyNames.set(id, name);
-        }
-      }
-    }
-    const selected = new Map<string, Fields | undefined>();
-    for (const msg of messages) {
-      if (!object(msg)) continue;
-      const id = reference(msg.id);
-      if (!id) continue;
-      accepted.add(id); // Output can echo prior messages without repeating their original roles.
-      if (!requested.has(id)) continue;
-      if (!selected.has(id)) {
-        selected.set(id, msg);
-        continue;
-      }
-      const previous = selected.get(id);
-      if (!previous || previous === msg) continue;
-      if (
-        previous.role !== msg.role ||
-        previous.toolCallId !== msg.toolCallId ||
-        (typeof previous.error === "string") !== (typeof msg.error === "string") ||
-        ((msg.role === "user" || msg.role === "tool") &&
-          visibleText(previous.content) !== visibleText(msg.content))
-      ) {
-        selected.set(id, undefined);
-        gap("Accepted message ID referred to conflicting messages.");
-      }
-    }
-    const write = writer();
-    for (const [id, msg] of selected) {
-      requested.delete(id);
-      if (!msg) continue;
-
-      if (msg.role === "tool") {
-        const call = reference(msg.toolCallId);
-        if (call) {
-          inputIds.push(id);
-          writeResult(write, policy, gap, id, call, historyNames.get(call), msg.content, "", {
-            errored: typeof msg.error === "string",
-            fromHistory: true,
-          });
-        } else gap("Accepted tool result lacked a stable call reference.");
-      }
-      if (msg.role !== "user") continue;
-      const text = visibleText(msg.content);
-      if (!text) {
-        gap("Accepted user message had no bounded text.");
-        continue;
-      }
-      try {
-        const delta = selectScalar(text, { kind: "text", role: "user" }, policy);
-        if (typeof delta !== "string" || !delta) continue;
-        inputIds.push(id);
-        write("TEXT_MESSAGE_START", id, { messageId: id, role: "user" });
-        write("TEXT_MESSAGE_CONTENT", id, { messageId: id, role: "user", delta });
-        write("TEXT_MESSAGE_END", id, { messageId: id });
-      } catch {
-        gap("Host redaction failed.");
-      }
-    }
-    if (requested.size) gap("Accepted message reference was absent from bounded input history.");
-  }
-
-  if (allowed) captureInput();
+  const { completeHistory, historyIds, historyCalls, inputIds } = projectInput(
+    input.messages,
+    scope.inputMessageIds,
+    policy,
+    writer(),
+    gap,
+  );
 
   function event(raw: unknown) {
-    if (!allowed || ended || !object(raw)) return;
+    if (ended || !object(raw)) return;
     const type = raw.type;
     const id = reference(raw.runId);
     const parent = reference(raw.parentRunId);
@@ -168,13 +88,13 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
         ? { timestamp: raw.timestamp }
         : {};
     if (type === "RUN_STARTED") {
-      current?.stream.boundary();
+      current?.stream.modelBoundary();
       current = undefined;
       replay = true;
       if (
         !id ||
-        raw.threadId !== input.threadId ||
-        (id !== input.runId && !(parent && started.has(parent)))
+        raw.threadId !== threadId ||
+        (id !== requestedRunId && !(parent && started.has(parent)))
       )
         return;
       if (started.has(id) || started.size >= 16) {
@@ -189,20 +109,20 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
         parent,
         finishIndex: 0,
         modelFinished: false,
-        stream: createRunStream(write, policy, gap, accepted, historyNames),
+        stream: createRunStream(write, policy, gap, historyIds, historyCalls),
       };
       runs.set(id, current);
       write(type, id, {
-        threadId: input.threadId,
+        threadId,
         ...(parent && { parentRunId: parent }),
-        ...(id === input.runId &&
+        ...(id === requestedRunId &&
           inputIds.length && { inputMessageIds: boundedReferences(inputIds, gap) }),
         ...time,
       });
       return;
     }
     if (type === "RUN_FINISHED") {
-      if (!id || raw.threadId !== input.threadId) return;
+      if (!id || raw.threadId !== threadId) return;
       const run = runs.get(id);
       if (!run) return;
       // TanStack AI closes each model call inside a tool loop, then sends the result and
@@ -215,7 +135,7 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
           type,
           id,
           {
-            threadId: input.threadId,
+            threadId,
             phase: "model-call",
             finishReason: "tool_calls",
             ...run.stream.pending(),
@@ -230,51 +150,51 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
       writer(id)(
         type,
         id,
-        { threadId: input.threadId, ...(outcome && { outcome }), ...run.stream.pending(), ...time },
+        { threadId, ...(outcome && { outcome }), ...run.stream.pending(), ...time },
         run.finishIndex,
       );
       runs.delete(id);
-      if (id === input.runId) terminal = "finished";
+      if (id === requestedRunId) terminal = "finished";
       if (current === run) current = run.parent ? runs.get(run.parent) : undefined;
       return;
     }
     if (replay) return;
     if (
-      (raw.threadId !== undefined && raw.threadId !== input.threadId) ||
-      (raw.runId !== undefined && raw.runId !== (current?.id ?? input.runId))
+      (raw.threadId !== undefined && raw.threadId !== threadId) ||
+      (raw.runId !== undefined && raw.runId !== (current?.id ?? requestedRunId))
     ) {
       gap("Output carried conflicting run or thread attribution.");
       return;
     }
     if (type === "RUN_ERROR") {
-      const runId = current?.id ?? input.runId;
+      const runId = current?.id ?? requestedRunId;
       const phase = current
         ? "active"
         : terminal === "finished"
           ? "after-finish"
-          : !started.has(input.runId)
+          : !started.has(requestedRunId)
             ? "before-start"
             : "after-error";
       current?.stream.close(true);
       writer(runId)(type, runId, { phase, ...current?.stream.pending(), ...time }, errorIndex++);
-      if (runId === input.runId) terminal = "error";
+      if (runId === requestedRunId) terminal = "error";
       runs.delete(runId);
       current = current?.parent ? runs.get(current.parent) : undefined;
       return;
     }
     if (current) {
       current.modelFinished = false;
-      current.stream.handle(raw);
+      if (completeHistory) current.stream.handle(raw);
     }
   }
 
   function finish(reason: "complete" | "error" | "cancel") {
-    if (!allowed || ended) return;
+    if (ended) return;
     ended = true;
     for (const run of runs.values()) {
       run.stream.close(true);
       if (reason === "complete" && run.modelFinished) {
-        if (run.id === input.runId) terminal = "finished";
+        if (run.id === requestedRunId) terminal = "finished";
         continue;
       }
       writer(run.id)("CUSTOM", "observation-ended", {
@@ -283,14 +203,14 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
       });
       gap("Observation ended without a run terminal.");
     }
-    if (!started.has(input.runId) && !terminal) {
-      writer(input.runId)("CUSTOM", "observation-ended", {
+    if (!started.has(requestedRunId) && !terminal) {
+      writer(requestedRunId)("CUSTOM", "observation-ended", {
         name: "ag-ui.observation-ended",
         value: { reason, phase: "before-start" },
       });
       gap("Observation ended without a run terminal.");
     } else if (!runs.size && terminal === "finished" && reason === "error") {
-      writer(input.runId)("CUSTOM", "observation-ended", {
+      writer(requestedRunId)("CUSTOM", "observation-ended", {
         name: "ag-ui.observation-ended",
         value: { reason, phase: "after-finish" },
       });

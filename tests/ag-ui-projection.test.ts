@@ -505,3 +505,246 @@ it("places a named context-only call directly beside each late result for the Le
   expect(JSON.stringify([c.rows, d.rows])).not.toContain("PRIVATE");
   expect(c.rows).toEqual(capture([history, msg], ["result"], toolPolicy, "another-run").rows);
 });
+
+it("redacts an entire logical message when a product event interleaves its deltas", () => {
+  const c = capture([], [], {
+    customEvents: { progress: ["step"] },
+    redact(v) {
+      return typeof v === "string" ? v.replaceAll("customer-number", "masked") : v;
+    },
+  });
+  c.start();
+  for (const [id, first, second] of [
+    ["a", "Bearer ", "SYNTHETIC_TOKEN_VALUE"],
+    ["b", "customer-", "number"],
+  ] as const) {
+    c.send("TEXT_MESSAGE_START", { messageId: id });
+    c.send("TEXT_MESSAGE_CONTENT", { messageId: id, delta: first });
+    c.send("CUSTOM", { name: "progress", value: { step: 1 } });
+    c.send("TEXT_MESSAGE_CONTENT", { messageId: id, delta: second });
+    c.send("TEXT_MESSAGE_END", { messageId: id });
+  }
+  c.end();
+  expect(c.of("TEXT_MESSAGE_CONTENT").map((e) => e.delta)).toEqual(["[redacted]", "masked"]);
+});
+
+it.each([null, false, ""])(
+  "keeps an empty error field (%j) from making a successful tool result look like a failure",
+  (error) => {
+    const c = capture([], [], { tools: { seat: { result: ["error", "seat"] } } });
+    c.start();
+    c.send("TOOL_CALL_START", { toolCallId: "c", toolCallName: "seat" });
+    c.send("TOOL_CALL_END", { toolCallId: "c" });
+    c.send("TOOL_CALL_RESULT", {
+      messageId: "r",
+      toolCallId: "c",
+      content: JSON.stringify({ error, seat: "14C" }),
+    });
+    c.end();
+    expect(c.of("TOOL_CALL_RESULT")[0]?.content).toBe('{"seat":"14C"}');
+  },
+);
+
+it("keeps the verified run identity stable when the producer reuses its mutable input object", () => {
+  const rows: Event[] = [];
+  const input = { threadId: "original", runId: "r", messages: [] };
+  const scope = { threadId: "original", userId: "u", inputMessageIds: [] };
+  const p = createProjection({
+    input,
+    scope,
+    policy: {},
+    emit: (row) => rows.push(row.event),
+    gap() {},
+  });
+  input.threadId = "other";
+  input.runId = "foreign";
+  scope.threadId = "other";
+  p.event({ type: "RUN_STARTED", threadId: "other", runId: "foreign" });
+  p.event({ type: "TEXT_MESSAGE_CHUNK", messageId: "bad", delta: "PRIVATE" });
+  p.event({ type: "RUN_FINISHED", threadId: "other", runId: "foreign" });
+  p.event({ type: "RUN_STARTED", threadId: "original", runId: "r" });
+  p.event({ type: "TEXT_MESSAGE_CHUNK", messageId: "good", delta: "visible" });
+  p.event({ type: "RUN_FINISHED", threadId: "original", runId: "r" });
+  expect(JSON.stringify(rows)).not.toContain("PRIVATE");
+  expect(JSON.stringify(rows)).toContain("visible");
+});
+
+it("fails closed on uninspected history instead of publishing a developer message echoed as assistant", () => {
+  const c = capture([
+    { id: "old", role: "developer", content: "PRIVATE" },
+    ...Array.from({ length: 4096 }, (_, i) => ({
+      id: `old-${i}`,
+      role: "user",
+      content: "history",
+    })),
+  ]);
+  c.start();
+  c.send("TEXT_MESSAGE_CHUNK", { messageId: "old", delta: "PRIVATE" });
+  c.end();
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+  expect(c.of("RUN_FINISHED")).toHaveLength(1);
+  expect(c.gaps.length).toBeGreaterThan(0);
+});
+
+it("keeps attribution without a subagent lifecycle, after a terminal, and under a finished parent", () => {
+  const c = capture([], [], { customEvents: { progress: ["count"] } });
+  c.start("replay");
+  c.send("TEXT_MESSAGE_CHUNK", { messageId: "replay", subagentRunId: "helper", delta: "PRIVATE" });
+  c.end("replay");
+  c.start();
+  c.send("TEXT_MESSAGE_START", { messageId: "first", subagentRunId: "helper" });
+  c.send("TEXT_MESSAGE_CONTENT", {
+    messageId: "first",
+    subagentRunId: "foreign",
+    delta: "PRIVATE",
+  });
+  c.send("TEXT_MESSAGE_CONTENT", { messageId: "first", delta: "before" });
+  c.send("TEXT_MESSAGE_END", { messageId: "first" });
+  c.send("SUBAGENT_STARTED", { subagentRunId: "helper", name: "helper" });
+  c.send("SUBAGENT_FINISHED", { subagentRunId: "helper" });
+  c.send("CUSTOM", { subagentRunId: "helper", name: "progress", value: { count: 1 } });
+  c.send("SUBAGENT_STARTED", {
+    subagentRunId: "child",
+    parentSubagentRunId: "helper",
+    name: "child",
+  });
+  c.send("TEXT_MESSAGE_CHUNK", { messageId: "reply", subagentRunId: "child", delta: "child text" });
+  c.send("SUBAGENT_FINISHED", { subagentRunId: "child" });
+  c.end();
+  expect(c.of("TEXT_MESSAGE_CONTENT")).toMatchObject([
+    { messageId: "first", subagentRunId: "helper", delta: "before" },
+    { messageId: "reply", subagentRunId: "child", delta: "child text" },
+  ]);
+  expect(c.of("CUSTOM")).toMatchObject([
+    { name: "progress", subagentRunId: "helper", value: { count: 1 } },
+  ]);
+  expect(c.of("SUBAGENT_STARTED").at(-1)).toMatchObject({
+    subagentRunId: "child",
+    parentSubagentRunId: "helper",
+  });
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+});
+
+it("binds an untagged tool invocation to its parent message and keeps conflicting attribution out", () => {
+  const c = capture([], [], toolPolicy);
+  c.start();
+  c.send("TEXT_MESSAGE_START", { messageId: "parent", subagentRunId: "helper" });
+  c.send("TEXT_MESSAGE_END", { messageId: "parent" });
+  c.send("TOOL_CALL_START", {
+    toolCallId: "good",
+    toolCallName: "seat",
+    parentMessageId: "parent",
+  });
+  c.send("TOOL_CALL_ARGS", { toolCallId: "good", subagentRunId: "elsewhere", delta: "PRIVATE" });
+  c.send("TOOL_CALL_ARGS", { toolCallId: "good", delta: '{"seat":"1A"}' });
+  c.send("TOOL_CALL_END", { toolCallId: "good" });
+  c.send("TOOL_CALL_START", {
+    toolCallId: "bad",
+    toolCallName: "seat",
+    parentMessageId: "parent",
+    subagentRunId: "elsewhere",
+  });
+  c.send("TOOL_CALL_ARGS", {
+    toolCallId: "bad",
+    subagentRunId: "elsewhere",
+    delta: '{"seat":"PRIVATE"}',
+  });
+  c.send("TOOL_CALL_END", { toolCallId: "bad", subagentRunId: "elsewhere" });
+  c.end();
+  expect(c.of("TOOL_CALL_START")).toMatchObject([{ toolCallId: "good", subagentRunId: "helper" }]);
+  expect(c.of("TOOL_CALL_ARGS")).toMatchObject([
+    { toolCallId: "good", subagentRunId: "helper", delta: '{"seat":"1A"}' },
+  ]);
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+});
+
+it("keeps a late result's executor distinct from the historical call owner and excludes old argument echoes", () => {
+  const c = capture(
+    [
+      {
+        id: "prior",
+        role: "assistant",
+        subagentRunId: "requester",
+        toolCalls: [
+          {
+            id: "old-call",
+            type: "function",
+            function: { name: "seat", arguments: '{"seat":"PRIVATE"}' },
+          },
+        ],
+      },
+    ],
+    [],
+    toolPolicy,
+  );
+  c.start();
+  c.send("TOOL_CALL_START", {
+    toolCallId: "old-call",
+    toolCallName: "seat",
+    subagentRunId: "requester",
+  });
+  c.send("TOOL_CALL_ARGS", {
+    toolCallId: "old-call",
+    subagentRunId: "requester",
+    delta: '{"seat":"PRIVATE"}',
+  });
+  c.send("TOOL_CALL_END", { toolCallId: "old-call", subagentRunId: "requester" });
+  c.send("TOOL_CALL_RESULT", {
+    messageId: "late",
+    toolCallId: "old-call",
+    subagentRunId: "executor",
+    content: '{"seat":"11A"}',
+  });
+  c.end();
+  expect(c.of("TOOL_CALL_START")).toMatchObject([
+    { contextOnly: true, subagentRunId: "requester" },
+  ]);
+  expect(c.of("TOOL_CALL_RESULT")).toMatchObject([{ subagentRunId: "executor", toolName: "seat" }]);
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+});
+
+it.each([129, 4097])(
+  "keeps all %i prior tool-call IDs from being echoed as fresh private arguments",
+  (count) => {
+    const toolCalls = Array.from({ length: count }, (_, i) => ({
+      id: `call-${i}`,
+      type: "function",
+      function: { name: "seat", arguments: "PRIVATE" },
+    }));
+    const c = capture([{ id: "prior", role: "assistant", toolCalls }], [], toolPolicy);
+    c.start();
+    const id = `call-${count - 1}`;
+    c.send("TOOL_CALL_START", { toolCallId: id, toolCallName: "seat" });
+    c.send("TOOL_CALL_ARGS", { toolCallId: id, delta: '{"seat":"PRIVATE"}' });
+    c.send("TOOL_CALL_END", { toolCallId: id });
+    c.end();
+    expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+    expect(c.of("TOOL_CALL_START")).toHaveLength(0);
+    if (count > 4096) expect(c.gaps.length).toBeGreaterThan(0);
+  },
+);
+
+it("withholds a result if an observed opener conflicts with its historical owner", () => {
+  const c = capture(
+    [
+      {
+        id: "history",
+        role: "assistant",
+        subagentRunId: "original",
+        toolCalls: [{ id: "c", type: "function", function: { name: "seat" } }],
+      },
+    ],
+    [],
+    toolPolicy,
+  );
+  c.start();
+  c.send("TOOL_CALL_START", { toolCallId: "c", toolCallName: "seat", subagentRunId: "other" });
+  c.send("TOOL_CALL_RESULT", {
+    toolCallId: "c",
+    messageId: "new-result",
+    content: '{"seat":"PRIVATE"}',
+  });
+  c.end();
+  expect(c.of("TOOL_CALL_RESULT")).toHaveLength(0);
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+});

@@ -1,6 +1,7 @@
 import type { EvidenceBatch } from "@learning-sdk/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { createBatchWriter, trajectoryIdFor } from "../packages/ag-ui/src/batches";
+import { createProjection } from "../packages/ag-ui/src/projection.js";
 
 const scope = { sourceId: "support", userId: "person", trajectoryId: "thread" };
 const row = (id: number, text = "a") => ({
@@ -117,3 +118,52 @@ it("repeats only the role or call reference needed to read a later checkpoint on
   });
   expect(second[0].event).not.toHaveProperty("content");
 });
+
+it.each(["live", "historical"] as const)(
+  "keeps exactly one context opener owned by the caller for a %s result from another executor",
+  (mode) => {
+    vi.useFakeTimers();
+    const { writer, batches } = setup();
+    const history = {
+      id: "previous",
+      role: "assistant",
+      subagentRunId: "caller",
+      toolCalls: [{ type: "function", id: "c", function: { name: "save" } }],
+    };
+    const p = createProjection({
+      scope: { userId: "person", threadId: "thread", inputMessageIds: [] },
+      input: { threadId: "thread", runId: "run", messages: mode === "historical" ? [history] : [] },
+      policy: { tools: { save: { result: ["status"] } } },
+      emit: writer.emit,
+      gap: writer.gap,
+    });
+    p.event({ type: "RUN_STARTED", threadId: "thread", runId: "run" });
+    if (mode === "live") {
+      p.event({
+        type: "TOOL_CALL_START",
+        toolCallId: "c",
+        toolCallName: "save",
+        subagentRunId: "caller",
+      });
+      p.event({ type: "TOOL_CALL_END", toolCallId: "c", subagentRunId: "caller" });
+      vi.advanceTimersByTime(100);
+    }
+    p.event({
+      type: "TOOL_CALL_RESULT",
+      toolCallId: "c",
+      messageId: "m",
+      subagentRunId: "executor",
+      content: '{"status":"saved"}',
+    });
+    p.event({ type: "RUN_FINISHED", threadId: "thread", runId: "run" });
+    p.finish("complete");
+    writer.finish();
+    const rows: { event: Record<string, unknown> }[] = JSON.parse(batches.at(-1)?.content ?? "[]");
+    expect(rows.filter((row) => row.event.type === "TOOL_CALL_START")).toMatchObject([
+      { event: { contextOnly: true, subagentRunId: "caller", toolCallName: "save" } },
+    ]);
+    expect(rows.filter((row) => row.event.type === "TOOL_CALL_RESULT")).toMatchObject([
+      { event: { subagentRunId: "executor", toolCallSubagentRunId: "caller" } },
+    ]);
+  },
+);

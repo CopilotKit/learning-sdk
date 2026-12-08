@@ -152,6 +152,26 @@ describe("AG-UI evidence delivery", () => {
     ]);
   });
 
+  it("replays an immutable batch when the previous submission is still committing", async () => {
+    const submitted: EvidenceBatch[] = [];
+    const onReceipt = vi.fn();
+    const delivery = createDelivery({
+      retryDelayMs: 0,
+      onReceipt,
+      learning: learning(async (b) => {
+        submitted.push(b);
+        if (submitted.length === 1)
+          throw { code: "CONFLICT", serverCode: "IDEMPOTENCY_IN_PROGRESS", retryable: true };
+        return receipt(b);
+      }),
+    });
+    delivery.enqueue(batch(1));
+    await delivery.flush();
+    expect(submitted).toHaveLength(2);
+    expect(submitted[0]).toBe(submitted[1]);
+    expect(onReceipt).toHaveBeenCalledOnce();
+  });
+
   it.each(["INVALID_ARGUMENT", "IDEMPOTENCY_CONFLICT"])(
     "stops retrying %s even if flagged retryable",
     async (code) => {
@@ -439,7 +459,12 @@ describe("AG-UI host outbox", () => {
       onError,
       learning: learning(async (b) => receipt(b)),
     });
-    await expect(delivery.purge("subject")).rejects.toThrow("The evidence outbox purge failed.");
+    await expect(delivery.purge("subject")).rejects.toMatchObject({
+      name: "LearningError",
+      code: "OUTBOX_PURGE_FAILED",
+      message: "The evidence outbox purge failed.",
+      retryable: true,
+    });
     expect(onError.mock.calls).toEqual([
       [{ code: "outbox_failed", queueDepth: 0, droppedBatches: 0 }],
     ]);

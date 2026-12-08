@@ -23,6 +23,8 @@ cp "$project/scripts/consumer.ts" "$project/scripts/browser-consumer.ts" "$proje
 "$project/node_modules/.bin/tsc" --strict --skipLibCheck --target es2022 --module nodenext \
   --typeRoots "$project/node_modules/@types" consumer.ts ag-ui-consumer.ts
 node ag-ui-consumer.js
+cp "$project/packages/ag-ui/tests/restart.test.mjs" .
+node --test restart.test.mjs
 node consumer.js
 cp "$project/scripts/root-consumer.cjs" .
 cp "$project/tests/frameworks/"{react,vue,angular}.ts .

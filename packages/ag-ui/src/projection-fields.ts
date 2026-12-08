@@ -18,6 +18,10 @@ export interface ProjectionPolicy {
 }
 
 export type Fields = Record<string, unknown>;
+export interface CallReference {
+  name: string;
+  owner: string;
+}
 export const object = (v: unknown): v is Fields =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 export const MAX_CHARS = 8192;

@@ -33,10 +33,12 @@ it("rejects invalid capture configuration before handling traffic", () => {
     { sourceId: "live:x" },
     { sourceId: "threads" },
     { checkpointIntervalMs: -1 },
+    { maxPendingBytes: 0 },
+    { maxAttempts: 0 },
   ]) {
     expect(() =>
       createAgUiCapture({ learning: { evidence: { submit } }, sourceId: "source", ...opts }),
-    ).toThrow();
+    ).toThrow(expect.objectContaining({ code: "INVALID_CONFIG" }));
   }
 });
 it("passes the exact objects through and reports a mismatched scope without writing evidence", async () => {
@@ -49,6 +51,29 @@ it("passes the exact objects through and reports a mismatched scope without writ
   await capture.flush();
   expect(submit).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledOnce();
+});
+it("passes through a turn with a credential-shaped thread ID without storing it", async () => {
+  const { capture, submit, onError } = setup();
+  const threadId = "Bearer private-fixture";
+  const result = [];
+  async function* source() {
+    yield { ...started, threadId };
+    yield { ...ended, threadId };
+  }
+  for await (const event of capture.observe({
+    ...scope,
+    threadId,
+    input: { ...input, threadId },
+    events: source(),
+  }))
+    result.push(event);
+  await capture.flush();
+  expect(result).toEqual([
+    { ...started, threadId },
+    { ...ended, threadId },
+  ]);
+  expect(submit).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: "scope_mismatch" }));
 });
 it("propagates a producer error and closes the capture", async () => {
   const { capture, submit } = setup();
@@ -93,6 +118,25 @@ it("purges an active capture without cancelling or resuming capture on its strea
   expect(submit).not.toHaveBeenCalled();
 });
 
+it("revokes a delayed iterator while allowing a newly authorized turn", async () => {
+  const { capture, submit } = setup();
+  const delayed = capture.observe({ ...scope, input, events: events() });
+  const other = capture.observe({ ...scope, userId: "other", input, events: events() });
+  const pending = delayed[Symbol.asyncIterator]();
+  await capture.purge(scope.userId);
+  expect((await pending.next()).value).toBe(started);
+  expect((await pending.next()).value).toBe(ended);
+  await pending.next();
+  await capture.flush();
+  expect(submit).not.toHaveBeenCalled();
+  for (const stream of [other, capture.observe({ ...scope, input, events: events() })]) {
+    for await (const _event of stream) {
+      /* drain */
+    }
+  }
+  await capture.flush();
+  expect(submit).toHaveBeenCalledTimes(2);
+});
 it("pins the authorized run identity before the producer can replace its input", async () => {
   const { capture, submit } = setup();
   const mutable = { ...input };

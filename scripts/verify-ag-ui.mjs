@@ -1,4 +1,6 @@
 // Run with verify-ag-ui.sh, which gives the Intelligence test stack disposable storage.
+// Q1 converts an analysis window to a graph. Q4 reads the session, evaluates the
+// redacted tool outcomes and cites sealed event IDs. We inspect both model inputs.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -7,6 +9,13 @@ import { createAgUiCapture } from "@learning-sdk/ag-ui";
 import { chat, toolDefinition } from "@tanstack/ai";
 import { fakeText } from "@tanstack/ai/testing";
 import { createLearningSdk } from "../packages/server/dist/index.js";
+
+function contentOf(message) {
+  const content = message?.content;
+  return typeof content === "string"
+    ? content
+    : (content ?? []).map((part) => part.text ?? "").join("\n");
+}
 
 const root = resolve(process.argv[2]);
 const fromBackend = (path) => import(pathToFileURL(resolve(root, path)).href);
@@ -37,17 +46,17 @@ try {
   stack.model.llmock.on({ predicate: () => true }, (request) => {
     const { operation, name, args } = respond(request);
     if (operation === "convert-process-graph" && name === "submit_learning_result") {
-      converted.push(request.messages.findLast((m) => m.role === "tool")?.content ?? "");
+      converted.push(request.messages.map(contentOf).join("\n"));
       for (const goal of args.goalAttempts) {
         goal.key = "goal.change_seat";
         goal.label = "Change a seat";
       }
     }
     if (operation === "find-insight-candidates" && name === "submit_learning_result") {
-      const timeline = request.messages.findLast((m) => m.role === "tool")?.content ?? "";
+      const timeline = contentOf(request.messages.findLast((m) => m.role === "tool"));
       windows.push(timeline);
-      const citations = [...timeline.matchAll(/^\s*\[e(\d+)\]([^\n]*)/gmu)].filter(
-        ([, , line]) => /(?:12A|14C)/u.test(line) && /(?:tool|setSeat)/iu.test(line),
+      const citations = [...timeline.matchAll(/^\s*\[e(\d+)\]([^\n]*)/gmu)].filter(([, , line]) =>
+        /\[tool_result (?:setSeat|approveSeat) (?:ok|error):/u.test(line),
       );
       for (const candidate of args.operations) {
         const confirmed = citations.some(([, , line]) => line.includes("confirmed"));
@@ -95,6 +104,7 @@ try {
   const capture = createAgUiCapture({
     learning,
     sourceId,
+    checkpointIntervalMs: 1000,
     policy: {
       tools: {
         setSeat: { arguments: ["seat"], result: ["seat", "error", "status"] },
@@ -142,11 +152,26 @@ try {
       { toolCalls: [{ name: "setSeat", input: { seat }, id: `call-${seat}` }] },
       { text: reply, ...(seat === "12A" && { toolCalls: [approval] }) },
     ]);
-    const events = chat({ ...input, adapter, tools: [seatTool, approveTool] });
+    const stream = chat({ ...input, adapter, tools: [seatTool, approveTool] });
+    async function* withCheckpoint() {
+      for await (const chunk of stream) {
+        yield chunk;
+        if (seat === "12A" && chunk.type === "TOOL_CALL_END" && chunk.toolCallId === "call-12A") {
+          const deadline = Date.now() + 15_000;
+          while (!receipts.length && Date.now() < deadline)
+            await new Promise((done) => setTimeout(done, 25));
+          assert.equal(
+            receipts.length,
+            1,
+            "Seal the arguments before allowing the result through.",
+          );
+        }
+      }
+    }
     let text = "";
     for await (const e of capture.observe({
       input,
-      events,
+      events: withCheckpoint(),
       userId: tenant.endUserId,
       threadId: input.threadId,
       inputMessageIds: acceptedIds,
@@ -172,11 +197,28 @@ try {
     await capture.flush();
   }
   assert.deepEqual(diagnostics, []);
-  assert.equal(receipts.length, 2);
-  assert.deepEqual(writeAttempts, [receipts[0].batchId, receipts[0].batchId, receipts[1].batchId]);
-  assert.equal(receipts[0].trajectoryId, receipts[1].trajectoryId);
+  assert.equal(receipts.length, 3);
+  const [checkpoint, firstTurn, lastTurn] = receipts;
+  assert.deepEqual(writeAttempts, [
+    checkpoint.batchId,
+    checkpoint.batchId,
+    firstTurn.batchId,
+    lastTurn.batchId,
+  ]);
+  assert.equal(new Set(receipts.map((r) => r.trajectoryId)).size, 1);
   const sealed = [];
-  for await (const event of learning.evidence.listEvents(receipts[1])) sealed.push(event);
+  for await (const event of learning.evidence.listEvents(lastTurn)) sealed.push(event);
+  const afterCheckpoint = sealed
+    .slice(checkpoint.eventCount, firstTurn.eventCount)
+    .map((r) => r.event);
+  assert.ok(
+    afterCheckpoint.some(
+      (e) => e.type === "TOOL_CALL_START" && e.toolCallId === "call-12A" && e.contextOnly,
+    ),
+  );
+  assert.ok(
+    afterCheckpoint.some((e) => e.type === "TOOL_CALL_RESULT" && e.toolCallId === "call-12A"),
+  );
   const ofType = (type) => sealed.map((r) => r.event).filter((e) => e.type === type);
   const userTexts = ofType("TEXT_MESSAGE_CONTENT")
     .filter((e) => e.role === "user")
@@ -198,12 +240,12 @@ try {
   while (Date.now() < deadline) {
     const page = await learning.insights.list();
     finding = page.items.find(
-      (insight) => insight.finding.includes("14C") && insight.revisionId === receipts[1].revisionId,
+      (insight) => insight.finding.includes("14C") && insight.revisionId === lastTurn.revisionId,
     );
     if (finding) break;
     await new Promise((done) => setTimeout(done, 400));
   }
-  assert.ok(finding, "A worker Insight must cite the confirmed change in the second revision.");
+  assert.ok(finding, "A worker Insight must cite the confirmed change in the final revision.");
   const cited = [];
   for (const id of finding.sourceEventIds)
     cited.push(await learning.evidence.getEvent(finding, id));
@@ -213,20 +255,13 @@ try {
   const inspected = windows.join("\n");
   for (const turn of turns)
     assert.ok(inspected.includes(turn.user), `Missing user turn ${turn.seat} in worker input.`);
-  const frontendWindowLines = inspected
-    .split("\n")
-    .filter((line) => line.includes("accepted-fallback"));
-  console.log(
-    "frontend result in Q1",
-    converted
-      .join("\n")
-      .split("\n")
-      .filter((line) => line.includes("accepted-fallback")),
-  );
-  console.log("frontend result in Q4", frontendWindowLines);
+  assert.match(inspected, /\[tool_result setSeat error: [^\n]*unavailable/u);
+  assert.match(inspected, /\[tool_result approveSeat ok: [^\n]*accepted-fallback/u);
+  assert.match(inspected, /\[tool_result setSeat ok: [^\n]*confirmed/u);
   assert.ok(
-    frontendWindowLines.some((line) => line.includes("[tool_result approveSeat ok:")),
-    "The worker must identify the accepted frontend result as a tool result.",
+    cited.some(
+      ({ event }) => event.type === "TOOL_CALL_RESULT" && event.toolCallId === "approve-14C",
+    ),
   );
   assert.match(inspected, /unavailable/u);
   assert.match(inspected, /confirmed/u);
@@ -258,32 +293,37 @@ try {
     await capture.flush();
   }
   await shortRun("other-traveler", "other-traveler-run");
-  assert.equal(receipts.length, 3);
-  assert.notEqual(receipts[2].trajectoryId, finding.trajectoryId);
+  assert.equal(receipts.length, 4);
+  assert.notEqual(receipts[3].trajectoryId, finding.trajectoryId);
   await capture.purge(tenant.endUserId);
   await learning.users.erase(tenant.endUserId);
   await assert.rejects(learning.evidence.getEvent(finding, cited[0].id), (e) =>
     [403, 404, 410].includes(e.status),
   );
   await shortRun(tenant.endUserId, "after-erasure");
-  assert.equal(receipts.length, 3);
+  assert.equal(receipts.length, 4);
   assert.equal(diagnostics.at(-1)?.code, "access_denied");
-  assert.ok(await learning.evidence.getRevision(receipts[2]));
+  assert.ok(await learning.evidence.getRevision(receipts[3]));
   await learning.sources.setAccess(sourceId, { authority: "contributor", access: "revoked" });
   await shortRun("other-traveler", "after-revocation");
-  assert.equal(receipts.length, 3);
+  assert.equal(receipts.length, 4);
   assert.equal(diagnostics.at(-1)?.code, "access_denied");
   console.log(
     JSON.stringify(
       {
         trajectoryId: finding.trajectoryId,
-        revisions: receipts.slice(0, 2).map((r) => r.revisionId),
+        revisions: receipts.slice(0, 3).map((r) => r.revisionId),
         events: sealed.length,
         userTexts,
         results,
         finding: finding.finding,
         citedEventIds: cited.map((r) => r.id),
-        analysisWindows: windows.length,
+        converterWindows: converted.length,
+        insightWindows: windows.length,
+        frontendResultInConverterText: converted.some((w) => w.includes("accepted-fallback")),
+        frontendResultInInsightText: inspected.includes("accepted-fallback"),
+        checkpoints: 1,
+        firstBatchAttempts: 2,
       },
       null,
       2,

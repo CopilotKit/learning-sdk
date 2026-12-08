@@ -12,7 +12,7 @@ Every failure is one `LearningError`, in TypeScript and in Python. Switch on `co
 
 Server calls throw. The browser capture never throws from `log()`: it passes each error to `onError` and keeps going while it can.
 
-Python raises the codes marked `yes` in the last column. The rest belong to the ATIF codec, `AbortSignal` or the browser capture, which exist only in TypeScript.
+Python raises the codes marked `yes` in the last column. The rest belong to the ATIF codec, `AbortSignal`, AG-UI capture or the browser capture, which exist only in TypeScript.
 
 | Code | Retryable | Meaning | Python |
 | --- | --- | --- | --- |
@@ -34,6 +34,7 @@ Python raises the codes marked `yes` in the last column. The rest belong to the 
 | `TRAJECTORY_NOT_SEALED` | yes | The Trajectory has not been sealed yet, so its ATIF export is not ready. | yes |
 | `TRAJECTORY_TOO_LARGE` | no | The Trajectory is too large to export as ATIF. | yes |
 | `TRAJECTORY_CLOSED` | no | The Trajectory is closed. `capture.createToken({ resume })` starts a new one instead of raising this. | yes |
+| `OUTBOX_PURGE_FAILED` | yes | The host outbox could not confirm deletion of the subject’s pending evidence. Retry the purge before admitting new capture. | no |
 | `TOKEN_EXPIRED` | no | The browser capture needs a new token to reconnect, but was given a string. Pass a token function instead. | no |
 | `EVENTS_DROPPED` | no | The browser capture dropped its oldest events because the connection was down too long. Reported once per outage. | no |
 
