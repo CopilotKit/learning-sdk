@@ -8,17 +8,11 @@
 
 ### Teach your agents from what your users already do.
 
-<a href="https://www.npmjs.com/package/learning-sdk"><img src="https://img.shields.io/npm/v/learning-sdk?logo=npm&logoColor=white&label=npm&labelColor=13131C&color=F8F3E8" alt="npm version"></a>
-<a href="https://pypi.org/project/learning-sdk/"><img src="https://img.shields.io/pypi/v/learning-sdk?logo=pypi&logoColor=white&label=pypi&labelColor=13131C&color=F8F3E8" alt="PyPI version"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-F8F3E8?labelColor=13131C" alt="License: MIT"></a>
+<a href="https://www.npmjs.com/package/learning-sdk"><img src="https://img.shields.io/npm/v/learning-sdk?logo=npm&label=npm&logoColor=white&labelColor=232332&color=ABABEF" alt="npm version"></a>
+<a href="https://pypi.org/project/learning-sdk/"><img src="https://img.shields.io/pypi/v/learning-sdk?logo=pypi&label=pypi&logoColor=white&labelColor=232332&color=ABABEF" alt="PyPI version"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ABABEF?labelColor=232332" alt="License: MIT"></a>
 
-**[Quickstart](#quickstart)** · **[Packages](#packages)**
-
-<a href="https://go.copilotkit.ai/learning-early-access-signup"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/early-access-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset=".github/assets/early-access-light.svg">
-  <img src=".github/assets/early-access-light.svg" alt="Now in early access. Request access" width="341">
-</picture></a>
+<a href="https://go.copilotkit.ai/learning-early-access-signup"><img src=".github/assets/early-access.svg" alt="Now in early access. Request access" width="255"></a>
 
 </div>
 
