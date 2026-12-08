@@ -1,9 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/learning-logo-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/learning-logo-light.svg">
-    <img src=".github/assets/learning-logo-light.svg" alt="Learning" width="340">
-  </picture>
+  <img src=".github/assets/learning-mark.svg" alt="Learning logo" width="140">
 </p>
 
 <h1 align="center">Learning SDK</h1>
