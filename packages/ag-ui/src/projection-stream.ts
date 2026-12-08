@@ -47,13 +47,14 @@ export function writeResult(
   const text = visibleText(content);
   if (name && (text !== undefined || options.errored)) {
     const parsed = text === undefined ? undefined : parseJson(text);
-    const cleaned = parsed === undefined ? scrubText(text ?? "") : scrubJson(parsed);
+    // The Learning reader recognizes a leading "error" key. Keep it only on failure.
+    const failed =
+      options.errored ||
+      (object(parsed) &&
+        (Boolean(parsed.error) || parsed.ok === false || parsed.success === false));
+    const projected = scrubJson(parsed === undefined ? text : parsed);
+    const cleaned = projected === undefined && failed ? { error: true } : projected;
     if (cleaned !== undefined) {
-      // The Learning reader recognizes a leading "error" key. Keep it only on failure.
-      const failed =
-        options.errored ||
-        (object(parsed) &&
-          (Boolean(parsed.error) || parsed.ok === false || parsed.success === false));
       let result: string;
       if (object(cleaned)) {
         const { error, ...rest } = cleaned;
@@ -79,7 +80,7 @@ export function writeResult(
       return;
     }
   }
-  if (name) gap("Tool result was unavailable or exceeded the capture limit.");
+  if (name) gap("Tool result was unavailable, excluded or exceeded the capture limit.");
   write("CUSTOM", messageId, { ...refs, name: "ag-ui.tool-result-omitted", value: { ...refs } });
 }
 
@@ -131,7 +132,7 @@ export function createRunStream(
         const args = scrubJson(parsed);
         if (args !== undefined)
           write("TOOL_CALL_ARGS", entity.id, { ...refs, delta: JSON.stringify(args) });
-        else gap("Tool arguments were incomplete, malformed or exceeded the capture limit.");
+        else gap("Tool arguments were incomplete, excluded or exceeded the capture limit.");
       }
       write("TOOL_CALL_END", entity.id, refs);
       calls.delete(entity.id);
@@ -400,7 +401,7 @@ export function createRunStream(
         const data = scrubJson(value.value);
         if (data !== undefined)
           write(type, name, { name, value: data, ...ownerFields(owner) }, customIndex++);
-        else gap("Custom event value was unavailable or exceeded the capture limit.");
+        else gap("Custom event value was unavailable, excluded or exceeded the capture limit.");
         break;
       }
       case "SUBAGENT_FINISHED":

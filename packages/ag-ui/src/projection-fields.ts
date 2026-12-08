@@ -31,12 +31,16 @@ const privateName =
   /authorization|credential|password|passwd|secret|token|apikey|accesskey|privatekey|cookie|header|forwarded|vendorpayload|reasoning|thinking|chainofthought|systemprompt|developerprompt|screenshot|filebytes|encrypted|metadata|blob|base64|binary|image|audio|video|media|attachment|^prototype$|^constructor$|^proto$|^raw|^state$|^files?$/i;
 const privateType =
   /^(?:input|output)?(?:image(?:url)?|audio|video|file|document|attachment|thinking|reasoning|encryptedreasoning)$/i;
+// Nested copies of wire events lack the run and role checks of the observed stream.
+const wireEventType =
+  /^(?:(?:TEXT_MESSAGE|TOOL_CALL|STATE|ACTIVITY|RUN|STEP|SUBAGENT)_[A-Z_]+|REASONING(?:_[A-Z_]+)?|MESSAGES_SNAPSHOT|RAW|CUSTOM)$/u;
+const mediaMimeType = /^(?:(?:audio|image|video)\/|application\/(?:pdf|octet-stream)\b)/i;
 const credentialKey =
-  /authorization|credential|password|passwd|secret|apikey|accesskey|accesstoken|refreshtoken|privatekey|cookie/i;
+  /authorization|credential|password|passwd|secret|apikey|accesskey|token|privatekey|cookie/i;
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-/** Project JSON data before queuing it. Bound custom events before they can be serialized. */
+/** Keep bounded JSON data. Omit values that consist entirely of excluded content. */
 export function scrubJson(value: unknown): Json | undefined {
   let nodes = 0;
   let chars = 0;
@@ -54,7 +58,8 @@ export function scrubJson(value: unknown): Json | undefined {
         exceeded = true;
         return;
       }
-      return scrubText(input);
+      const sanitized = scrubText(input);
+      return sanitized === input ? sanitized : undefined;
     }
     if (Array.isArray(input)) {
       if (input.length > 4096 - nodes) {
@@ -62,45 +67,63 @@ export function scrubJson(value: unknown): Json | undefined {
         return;
       }
       const items: Json[] = [];
+      let hasValue = false;
       for (let i = 0; i < input.length && !exceeded; i++) {
         const descriptor = Object.getOwnPropertyDescriptor(input, i);
-        items.push(visit(descriptor?.value, depth + 1) ?? null);
+        const item = visit(descriptor?.value, depth + 1);
+        hasValue ||= item !== undefined;
+        items.push(item ?? null);
       }
-      return items;
+      return input.length && !hasValue ? undefined : items;
     }
     if (!object(input)) return;
     const prototype = Object.getPrototypeOf(input);
     if (prototype !== null && prototype !== Object.prototype) return;
-    const type = Object.getOwnPropertyDescriptor(input, "type")?.value;
+    const ownValue = (key: string): unknown => Object.getOwnPropertyDescriptor(input, key)?.value;
+    const type = ownValue("type");
+    const mimeType = ownValue("mimeType");
     if (
       typeof type === "string" &&
       type.length <= 48 &&
-      privateType.test(type.replace(/[^a-z0-9]/gi, ""))
+      (wireEventType.test(type) ||
+        privateType.test(type.replace(/[^a-z0-9]/gi, "")) ||
+        ((type === "data" || type === "url") &&
+          typeof mimeType === "string" &&
+          (type === "data" || mediaMimeType.test(mimeType))))
     )
-      return { type: "omitted" };
-    const role = Object.getOwnPropertyDescriptor(input, "role")?.value;
-    if ((role === "system" || role === "developer") && Object.hasOwn(input, "content"))
-      return { type: "omitted" };
-    const attribute = Object.getOwnPropertyDescriptor(input, "key")?.value;
-    const privateAttribute =
-      typeof attribute === "string" &&
-      (attribute.length > MAX_CHARS || credentialKey.test(attribute.replace(/[^a-z0-9]/gi, "")));
+      return;
+    const role = ownValue("role");
+    if (
+      role === "reasoning" ||
+      ((role === "system" || role === "developer") && Object.hasOwn(input, "content"))
+    )
+      return;
+    const privateAttribute = [ownValue("key"), ownValue("name")].some(
+      (attribute) =>
+        typeof attribute === "string" &&
+        (attribute.length > MAX_CHARS || credentialKey.test(attribute.replace(/[^a-z0-9]/gi, ""))),
+    );
     const fields: Record<string, Json> = Object.create(null);
+    let hasKeys = false;
+    let hasValue = false;
     for (const key in input) {
       if (!Object.hasOwn(input, key)) continue;
+      hasKeys = true;
       chars += key.length;
       if (++nodes > 4096 || chars > MAX_CHARS) {
         exceeded = true;
         break;
       }
       if (!reference(key) || privateName.test(key.replace(/[^a-z0-9]/gi, ""))) continue;
-      if (privateAttribute && /value$/i.test(key)) continue;
-      const field = Object.getOwnPropertyDescriptor(input, key);
-      const item = visit(field?.value, depth + 1);
+      if (privateAttribute && /(?:^key$|^name$|value$)/i.test(key)) continue;
+      const item = visit(ownValue(key), depth + 1);
       if (exceeded) break;
-      if (item !== undefined) fields[key] = item;
+      if (item !== undefined) {
+        fields[key] = item;
+        hasValue = true;
+      }
     }
-    return fields;
+    return hasKeys && !hasValue ? undefined : fields;
   };
   const cleaned = visit(value, 0);
   return exceeded ? undefined : cleaned;
