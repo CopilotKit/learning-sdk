@@ -14,9 +14,15 @@
 
 <a href="https://go.copilotkit.ai/learning-early-access-signup"><img src=".github/assets/early-access.svg" alt="Now in early access. Request access" width="255"></a>
 
-</div>
-
 <br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/trajectory-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/trajectory-light.png">
+  <img src=".github/assets/trajectory-light.png" alt="The Learning app showing one Trajectory: a timeline of app events, messages and tool runs, with the user's and the agent's steps listed below and the linked Workflow, Evals and thread on the right." width="900">
+</picture>
+
+</div>
 
 **The Learning SDK records how people really use your product and turns it into Workflows, Insights and Skills your agents can use.**
 
