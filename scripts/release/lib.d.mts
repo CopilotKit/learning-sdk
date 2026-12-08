@@ -14,6 +14,8 @@ export function setVersion(version: string): void;
 export function assertVersionsAgree(): string;
 export function changelogSection(text: string, version: string): string | null;
 export function addChangelogSection(text: string, version: string, body: string): string;
+export const UNRELEASED: string;
+export function releaseChangelog(text: string, version: string, draft: string): string;
 export function output(name: string, value: string): void;
 export function args(argv?: string[]): {
   _: string[];

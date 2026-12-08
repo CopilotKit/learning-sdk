@@ -3,11 +3,13 @@ name: release / publish
 # publishing: no npm or PyPI token exists anywhere.
 #
 # Triggers:
-#   - pull_request closed: a merged release/publish/v<X.Y.Z> pull request from "release / create-pr"
-#     publishes X.Y.Z to npm (tag `latest`) and PyPI, pushes the tag vX.Y.Z and creates the
-#     GitHub Release. This is the normal flow.
-#   - workflow_dispatch, mode=stable: publishes the version on main again. Use it only when the
-#     normal flow failed. Every step skips what is already published, so a rerun is safe.
+#   - push to main that changes the version in package.json: merging the release pull request
+#     from "release / create-pr" publishes X.Y.Z to npm (tag `latest`) and PyPI, then creates the
+#     tag vX.Y.Z and the GitHub Release. This is the normal flow. It runs on the push, not on the
+#     closed pull request, so the run's ref is main and it builds the commit that landed there.
+#   - workflow_dispatch, mode=stable, from main: retries a failed release. It builds and tags the
+#     release commit (the last commit on main that changed the version), not main's newest commit.
+#     Every step skips what the registries already have, so a retry is safe.
 #   - workflow_dispatch, mode=prerelease: a canary from any branch. Publishes
 #     <next patch>-canary.<run>.g<sha> to npm with the `canary` tag. No PyPI, no tag, no release.
 #
@@ -17,9 +19,9 @@ name: release / publish
 # Renaming this file or an environment breaks publishing until those records change too.
 
 on:
-  pull_request:
-    types: [closed]
+  push:
     branches: [main]
+    paths: [package.json]
   workflow_dispatch:
     inputs:
       mode:
@@ -41,41 +43,70 @@ permissions:
   contents: read
 
 jobs:
+  # Decides whether this run releases, and which commit it builds.
+  plan:
+    if: github.event_name == 'push' || inputs.mode == 'prerelease' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      mode: ${{ steps.plan.outputs.mode }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+      source_sha: ${{ steps.plan.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          version() { git show "$1:package.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))'; }
+          if [ "$EVENT" = "push" ]; then
+            MODE=stable DRY_RUN=false SOURCE="$GITHUB_SHA"
+            # A push releases only when it changes the version. A new branch or a force push can
+            # leave no usable "before" commit: then compare with the parent.
+            if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then BEFORE="${GITHUB_SHA}^"; fi
+            if [ "$(version "$BEFORE")" = "$(version "$GITHUB_SHA")" ]; then RELEASE=false; else RELEASE=true; fi
+          elif [ "$INPUT_MODE" = "stable" ]; then
+            MODE=stable DRY_RUN="$INPUT_DRY_RUN" RELEASE=true
+            SOURCE=$(git log -1 --format=%H -G '"version":' "$GITHUB_SHA" -- package.json)
+          else
+            MODE=prerelease DRY_RUN="$INPUT_DRY_RUN" RELEASE=true SOURCE="$GITHUB_SHA"
+          fi
+          {
+            echo "release=$RELEASE"
+            echo "mode=$MODE"
+            echo "dry_run=$DRY_RUN"
+            echo "source_sha=$SOURCE"
+          } >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE mode=$MODE dry_run=$DRY_RUN source=$SOURCE ($(version "$SOURCE"))"
+
   build:
-    if: >-
-      (github.event_name == 'workflow_dispatch' &&
-        (inputs.mode == 'prerelease' || github.ref == 'refs/heads/main')) ||
-      (github.event.pull_request.merged == true &&
-        startsWith(github.event.pull_request.head.ref, 'release/publish/v'))
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
     outputs:
-      mode: ${{ steps.meta.outputs.mode }}
-      dry_run: ${{ steps.meta.outputs.dry_run }}
+      mode: ${{ needs.plan.outputs.mode }}
+      dry_run: ${{ needs.plan.outputs.dry_run }}
+      source_sha: ${{ needs.plan.outputs.source_sha }}
       version: ${{ steps.pack.outputs.version }}
-      python_publish: ${{ steps.python.outputs.publish }}
     steps:
-      - name: Determine mode
-        id: meta
-        env:
-          EVENT: ${{ github.event_name }}
-          INPUT_MODE: ${{ inputs.mode }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            echo "mode=$INPUT_MODE" >> "$GITHUB_OUTPUT"
-            echo "dry_run=$INPUT_DRY_RUN" >> "$GITHUB_OUTPUT"
-          else
-            echo "mode=stable" >> "$GITHUB_OUTPUT"
-            echo "dry_run=false" >> "$GITHUB_OUTPUT"
-          fi
-
       # No persisted credentials: the artifacts below must never carry a token.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ needs.plan.outputs.source_sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -87,18 +118,6 @@ jobs:
           version: '0.11.21'
       - run: uv python install 3.14
       - run: pnpm install --frozen-lockfile
-
-      - name: Check the release version
-        if: steps.meta.outputs.mode == 'stable' && github.event_name == 'pull_request'
-        env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        run: |
-          set -euo pipefail
-          VERSION=$(node -p 'require("./package.json").version')
-          if [ "release/publish/v${VERSION}" != "$HEAD_REF" ]; then
-            echo "::error::The branch ${HEAD_REF} does not match the version ${VERSION} on main."
-            exit 1
-          fi
 
       - name: Lint, types and tests
         run: pnpm lint && pnpm typecheck && pnpm test && pnpm test:package
@@ -112,31 +131,21 @@ jobs:
       - name: Pack the npm packages
         id: pack
         env:
-          MODE: ${{ steps.meta.outputs.mode }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
         run: |
           set -euo pipefail
           pnpm -r build
           if [ "$MODE" = "prerelease" ]; then
             # For example 0.1.1-canary.42.g1a2b3c4. The "g" keeps the commit part from being numeric.
-            node scripts/release/pack.mjs --out artifacts/npm --canary "${GITHUB_RUN_NUMBER}.g${GITHUB_SHA::7}"
+            node scripts/release/pack.mjs --out artifacts/npm --canary "${GITHUB_RUN_NUMBER}.g${SOURCE_SHA::7}"
           else
             node scripts/release/pack.mjs --out artifacts/npm
           fi
 
       - name: Build the Python distribution
-        id: python
-        if: steps.meta.outputs.mode == 'stable'
-        env:
-          VERSION: ${{ steps.pack.outputs.version }}
-        run: |
-          set -euo pipefail
-          uv build python --out-dir artifacts/python
-          if curl -fsS "https://pypi.org/pypi/learning-sdk/${VERSION}/json" >/dev/null 2>&1; then
-            echo "PyPI already has learning-sdk ${VERSION}."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          fi
+        if: needs.plan.outputs.mode == 'stable'
+        run: uv build python --out-dir artifacts/python
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -156,6 +165,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ needs.build.outputs.source_sha }}
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -183,7 +193,7 @@ jobs:
 
   publish-python:
     needs: build
-    if: needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true' && needs.build.outputs.python_publish == 'true'
+    if: needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: pypi
@@ -198,8 +208,9 @@ jobs:
         with:
           name: release-artifacts
           path: artifacts
+      # --check-url skips each file that PyPI already has, so a retry finishes a partial upload.
       - name: Publish to PyPI
-        run: uv publish --trusted-publishing always artifacts/python/*
+        run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/ artifacts/python/*
       - name: Wait for the version on PyPI
         env:
           VERSION: ${{ needs.build.outputs.version }}
@@ -230,6 +241,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ needs.build.outputs.source_sha }}
           persist-credentials: false
       - name: Read the release notes from CHANGELOG.md
         env:
@@ -239,13 +251,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.build.outputs.version }}
+          SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
         run: |
           set -euo pipefail
           TAG="v${VERSION}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md
+            gh release create "$TAG" --target "$SOURCE_SHA" --title "$TAG" --notes-file release-notes.md
           fi
           {
             echo "## Released ${TAG}"

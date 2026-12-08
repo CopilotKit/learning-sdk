@@ -2,7 +2,9 @@
 
 Every package in this repository releases at one version: `learning-sdk` and the `@learning-sdk/*` packages on npm, and `learning-sdk` on PyPI.
 
-## 0.1.0
+Write notes for the next release under `## Unreleased`. **release / create-pr** turns that heading into the new version.
+
+## Unreleased
 
 Learning SDK v1. `createLearningSdk` for servers (capture tokens, evidence, sources, erasure, Workflows, Insights, Skills, the Project Graph and Trajectories), `createCapture` in `learning-sdk/browser` for live browser capture over WebSocket, and the ATIF codec. With managed Intelligence, a Project API key is the only option needed.
 

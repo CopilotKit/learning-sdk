@@ -1,6 +1,6 @@
 {
   "name": "@learning-sdk/core",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Errors, pagination and the HTTP core shared by the Learning SDK packages.",
   "type": "module",
   "license": "MIT",

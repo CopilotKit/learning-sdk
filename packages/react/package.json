@@ -1,6 +1,6 @@
 {
   "name": "@learning-sdk/react",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Authenticated browser capture for React apps.",
   "type": "module",
   "license": "MIT",

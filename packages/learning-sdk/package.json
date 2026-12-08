@@ -1,6 +1,6 @@
 {
   "name": "learning-sdk",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "The Learning SDK: capture product events and read what CopilotKit Learning found.",
   "type": "module",
   "license": "MIT",

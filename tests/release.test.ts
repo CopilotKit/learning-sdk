@@ -10,6 +10,7 @@ import {
   NPM_PACKAGES,
   pythonVersion,
   readJson,
+  releaseChangelog,
 } from "../scripts/release/lib.mjs";
 
 describe("bumpVersion", () => {
@@ -59,6 +60,32 @@ describe("changelog sections", () => {
   });
 });
 
+describe("releaseChangelog", () => {
+  const draft = "- feat: drafted.";
+
+  it("turns the Unreleased notes into the version's section", () => {
+    const text = "# Changelog\n\nIntro.\n\n## Unreleased\n\n- Written.\n\n## 0.1.0\n\n- First.\n";
+    const next = releaseChangelog(text, "0.2.0", draft);
+    expect(next).toBe("# Changelog\n\nIntro.\n\n## 0.2.0\n\n- Written.\n\n## 0.1.0\n\n- First.\n");
+    expect(changelogSection(next, "Unreleased")).toBeNull();
+  });
+
+  it("uses the draft for an empty Unreleased section, or adds one without it", () => {
+    expect(releaseChangelog("# Changelog\n\n## Unreleased\n", "0.1.0", draft)).toBe(
+      "# Changelog\n\n## 0.1.0\n\n- feat: drafted.\n",
+    );
+    expect(releaseChangelog("# Changelog\n\n## 0.1.0\n\n- First.\n", "0.2.0", draft)).toBe(
+      "# Changelog\n\n## 0.2.0\n\n- feat: drafted.\n\n## 0.1.0\n\n- First.\n",
+    );
+  });
+
+  it("refuses a version that already has a section", () => {
+    expect(() =>
+      releaseChangelog("# Changelog\n\n## Unreleased\n\n- x\n\n## 0.2.0\n\n- y\n", "0.2.0", draft),
+    ).toThrow(/already/);
+  });
+});
+
 describe("the repository", () => {
   it("keeps every package and the Python project at one version", () => {
     expect(assertVersionsAgree()).toBe(readJson("package.json").version);
@@ -84,9 +111,12 @@ describe("the repository", () => {
     expect(published).toEqual([...names].sort());
   });
 
-  it("has a changelog section for the current version", () => {
+  it("has release notes for the current version, or for the next one under Unreleased", () => {
     const text = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
-    expect(changelogSection(text, readJson("package.json").version)).toBeTruthy();
+    const version = readJson("package.json").version;
+    const notes =
+      version === "0.0.0" ? changelogSection(text, "Unreleased") : changelogSection(text, version);
+    expect(notes).toBeTruthy();
   });
 
   it("reads the Python version", () => {

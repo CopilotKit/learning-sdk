@@ -1,4 +1,5 @@
-// Bumps every package to the next version and adds its section to CHANGELOG.md.
+// Bumps every package to the next version and gives it a CHANGELOG.md section: the
+// "## Unreleased" notes when they exist, otherwise a draft from the commit subjects.
 // The "release / create-pr" workflow runs it and opens the release pull request.
 //
 // Usage: node scripts/release/prepare-release.mjs --bump <patch|minor|major> [--dry-run]
@@ -6,13 +7,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  addChangelogSection,
   args,
   assertVersionsAgree,
   bumpVersion,
   CHANGELOG,
   output,
   ROOT,
+  releaseChangelog,
   setVersion,
 } from "./lib.mjs";
 
@@ -54,5 +55,5 @@ if (options["dry-run"]) {
   setVersion(version);
   const path = join(ROOT, CHANGELOG);
   const text = existsSync(path) ? readFileSync(path, "utf8") : "# Changelog\n";
-  writeFileSync(path, addChangelogSection(text, version, notes));
+  writeFileSync(path, releaseChangelog(text, version, notes));
 }

@@ -111,6 +111,27 @@ export function addChangelogSection(text, version, body) {
   return `${text.slice(0, firstSection + 1)}${section}\n${text.slice(firstSection + 1)}`;
 }
 
+export const UNRELEASED = "Unreleased";
+
+// Turns the "## Unreleased" section into the section for `version`. The notes written there win
+// over the drafted ones. Without an Unreleased section, it adds the drafted section.
+export function releaseChangelog(text, version, draft) {
+  const written = changelogSection(text, UNRELEASED);
+  if (written === null) return addChangelogSection(text, version, draft);
+  if (changelogSection(text, version) !== null) {
+    throw new Error(`${CHANGELOG} already has a section for ${version}.`);
+  }
+  const body = written || draft.trim();
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.trim() === `## ${UNRELEASED}`);
+  let end = lines.findIndex((line, i) => i > start && line.startsWith("## "));
+  if (end === -1) end = lines.length;
+  const section = [`## ${version}`, "", body, ""];
+  return [...lines.slice(0, start), ...section, ...lines.slice(end)]
+    .join("\n")
+    .replace(/\n*$/, "\n");
+}
+
 export function output(name, value) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
   console.log(`${name}=${value}`);

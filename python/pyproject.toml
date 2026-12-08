@@ -1,6 +1,6 @@
 [project]
 name = "learning-sdk"
-version = "0.1.0"
+version = "0.0.0"
 description = "The Learning SDK for Python servers: capture tokens, evidence and Learning reads."
 readme = "README.md"
 license = "MIT"

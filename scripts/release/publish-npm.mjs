@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { args, isStable, NPM_PACKAGES, output } from "./lib.mjs";
 
-// npm 11.5.1 is the first release with OIDC trusted publishing. The runner ships npm 10.
+// npm 11.5.1 is the first release with OIDC trusted publishing. A pinned version keeps every
+// publish on a known npm, whatever Node ships.
 export const NPM_PUBLISH_VERSION = "11.15.0";
 
 function run(command, argv) {

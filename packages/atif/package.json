@@ -1,6 +1,6 @@
 {
   "name": "@learning-sdk/atif",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Read, validate and write ATIF v1.8 trajectories and archives.",
   "type": "module",
   "license": "MIT",

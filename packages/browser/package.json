@@ -1,6 +1,6 @@
 {
   "name": "@learning-sdk/browser",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Capture product events in the browser for CopilotKit Learning.",
   "type": "module",
   "license": "MIT",
