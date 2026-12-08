@@ -133,7 +133,6 @@ it.each(["live", "historical"] as const)(
     const p = createProjection({
       scope: { userId: "person", threadId: "thread", inputMessageIds: [] },
       input: { threadId: "thread", runId: "run", messages: mode === "historical" ? [history] : [] },
-      policy: { tools: { save: { result: ["status"] } } },
       emit: writer.emit,
       gap: writer.gap,
     });

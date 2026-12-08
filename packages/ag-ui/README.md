@@ -18,9 +18,6 @@ const learning = createLearningSdk({ apiKey: process.env.LEARNING_API_KEY! });
 const capture = createAgUiCapture({
   learning,
   sourceId: "support-chat",
-  policy: {
-    tools: { changeSeat: { arguments: ["seat"], result: ["seat", "error"] } },
-  },
   onError: ({ code, droppedBatches }) => metrics.count(code, droppedBatches || 1),
   onReceipt: ({ revisionId }) => metrics.lastSeal(revisionId),
 });
@@ -73,21 +70,11 @@ The wrapper forwards the original events, errors and cancellation. Both adapters
 
 The worker can split a large upload into several analysis windows. If a window starts after a message or tool call began, the worker can miss the message role or tool name. The sealed revision retains those references for inspection.
 
-## Choose the evidence
+## What the adapter captures
 
-The default includes accepted user text, assistant text, tool identities and run lifecycle. The adapter assembles each message before redaction so credentials split across deltas can be recognized. A message over 8,192 UTF-16 code units is omitted and recorded as a gap. Private instructions, reasoning, raw state, media and forwarded properties are excluded. For tools and named custom events, allowlist top-level scalar fields. Apply application-specific redaction before delivery with `policy.redact`.
+The adapter captures accepted user text, assistant replies, tool calls and results, named custom events, and run lifecycle. Tool arguments and custom event values keep their nested JSON. Tool results can also contain plain text.
 
-```ts
-const policy = {
-  tools: { changeSeat: { arguments: ["seat"], result: ["seat", "error"] } },
-  customEvents: { "booking.saved": ["status"] },
-  redact(value: string | number | boolean | null) {
-    return typeof value === "string" ? maskCustomerData(value) : value;
-  },
-};
-```
-
-Returning `undefined` omits a value. Avoid including user data in event names and identifiers. An assistant's success message describes what the agent said. Supply an allowed tool result or product event when you need evidence of what the application did.
+The adapter assembles fragmented text and arguments before it removes recognized credentials. It excludes private instructions, reasoning, raw state snapshots, media and transport metadata. Text and assembled arguments have an 8,192 UTF-16 code-unit limit. Payloads also have size and nesting limits. The capture records a gap when it omits an oversized value.
 
 ## Delivery and erasure
 

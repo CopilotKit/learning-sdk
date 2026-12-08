@@ -4,15 +4,13 @@ import { defer, finalize, tap } from "rxjs";
 import { createAdmissions } from "./admissions.js";
 import { createBatchWriter, trajectoryIdFor } from "./batches.js";
 import { createDelivery, type DeliveryOptions } from "./delivery.js";
-import { createProjection, type ProjectionPolicy } from "./projection.js";
+import { createProjection } from "./projection.js";
 import { reference } from "./projection-fields.js";
 
 export type { DeliveryDiagnostic, EvidenceOutbox, OutboxDisposition } from "./delivery.js";
-export type { ProjectionPolicy, ProjectionScalar, RedactionContext } from "./projection.js";
 
 export interface AgUiCaptureOptions extends DeliveryOptions {
   sourceId: string;
-  policy?: ProjectionPolicy;
   /** Checkpoint buffered evidence during long runs. Zero flushes only at size or run boundaries. */
   checkpointIntervalMs?: number;
 }
@@ -135,7 +133,6 @@ export function createAgUiCapture(options: AgUiCaptureOptions): AgUiCapture {
           // Pin identity before passing control to the application-owned producer.
           input: { threadId: scope.threadId, runId: input.runId, messages: input.messages },
           scope: { userId, threadId: scope.threadId, inputMessageIds: scope.inputMessageIds },
-          policy: options.policy ?? {},
           emit: writer.emit,
           gap: writer.gap,
         });

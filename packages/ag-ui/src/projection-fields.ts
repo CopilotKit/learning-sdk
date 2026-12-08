@@ -1,22 +1,5 @@
 import { Buffer } from "node:buffer";
 
-/** Only explicitly selected, top-level JSON scalars can leave a tool or product event. */
-export type ProjectionScalar = string | boolean | number | null;
-
-export interface RedactionContext {
-  kind: "text" | "tool-argument" | "tool-result" | "custom";
-  role?: "assistant" | "user";
-  name?: string;
-  field?: string;
-}
-
-export interface ProjectionPolicy {
-  tools?: Readonly<Record<string, { arguments?: readonly string[]; result?: readonly string[] }>>;
-  customEvents?: Readonly<Record<string, readonly string[]>>;
-  /** Called on assembled text and each selected scalar. Returning undefined omits that value. */
-  redact?: (value: ProjectionScalar, context: RedactionContext) => ProjectionScalar | undefined;
-}
-
 export type Fields = Record<string, unknown>;
 export interface CallReference {
   name: string;
@@ -26,13 +9,11 @@ export const object = (v: unknown): v is Fields =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 export const MAX_CHARS = 8192;
 export const MAX_REFERENCES = 128;
-const MAX_FIELDS = 32;
 // Match credential and media signatures used by the Learning evidence converter before these
-// strings can enter a host outbox or be exposed to a host redactor.
+// strings can enter a host outbox.
 const privateValue =
   /(?:\b(?:password|passwd|api[-_ ]?key|authorization|set-cookie|cookie|(?:access|refresh)[-_ ]?token|client[-_ ]?secret)["']?\s*[:=]\s*["']?\S|\bBearer\s+\S+|\b(?:sk|cpk)[-_][A-Za-z0-9_-]{10,}|-----BEGIN [^-]*PRIVATE KEY-----|\beyJ[\w-]+\.eyJ[\w-]+\.[\w-]+|data:(?:video|audio|image)\/|data:[^,\s]*;base64,)/iu;
-const scrub = (value: ProjectionScalar) =>
-  typeof value === "string" && privateValue.test(value) ? "[redacted]" : value;
+export const scrubText = (value: string) => (privateValue.test(value) ? "[redacted]" : value);
 
 export function reference(v: unknown): string | undefined {
   if (
@@ -46,52 +27,83 @@ export function reference(v: unknown): string | undefined {
   return v;
 }
 
-export function lookup<T>(
-  table: Readonly<Record<string, T>> | undefined,
-  key: string,
-): T | undefined {
-  return table && Object.hasOwn(table, key) ? table[key] : undefined;
-}
-
 const privateName =
-  /authorization|credential|password|passwd|secret|token|apikey|accesskey|privatekey|cookie|header|forwarded|raw|vendorpayload|reasoning|thinking|chainofthought|systemprompt|developerprompt|screenshot|filebytes|encrypted|metadata|blob|base64|binary|image|audio|video|media|attachment|prototype|constructor|^proto$|^raw$|^state$|^payload$|^files?$/i;
-const scalar = (v: unknown): v is ProjectionScalar =>
-  v === null ||
-  typeof v === "boolean" ||
-  (typeof v === "number" && Number.isFinite(v)) ||
-  (typeof v === "string" && v.length <= MAX_CHARS);
+  /authorization|credential|password|passwd|secret|token|apikey|accesskey|privatekey|cookie|header|forwarded|vendorpayload|reasoning|thinking|chainofthought|systemprompt|developerprompt|screenshot|filebytes|encrypted|metadata|blob|base64|binary|image|audio|video|media|attachment|^prototype$|^constructor$|^proto$|^raw|^state$|^files?$/i;
+const privateType =
+  /^(?:input|output)?(?:image(?:url)?|audio|video|file|document|attachment|thinking|reasoning|encryptedreasoning)$/i;
+const credentialKey =
+  /authorization|credential|password|passwd|secret|apikey|accesskey|accesstoken|refreshtoken|privatekey|cookie/i;
 
-export function selectScalar(
-  value: unknown,
-  context: RedactionContext,
-  policy: ProjectionPolicy,
-): ProjectionScalar | undefined {
-  if (!scalar(value)) return;
-  const safe = scrub(value);
-  const selected = policy.redact ? policy.redact(safe, context) : safe;
-  return scalar(selected) ? scrub(selected) : undefined;
-}
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-export function selectFields(
-  value: unknown,
-  fields: readonly string[] | undefined,
-  kind: RedactionContext["kind"],
-  name: string,
-  policy: ProjectionPolicy,
-): Record<string, ProjectionScalar> | undefined {
-  if (!fields?.length || !object(value)) return;
-  const result: Record<string, ProjectionScalar> = Object.create(null);
-  for (const field of fields.slice(0, MAX_FIELDS)) {
+/** Project JSON data before queuing it. Bound custom events before they can be serialized. */
+export function scrubJson(value: unknown): Json | undefined {
+  let nodes = 0;
+  let chars = 0;
+  let exceeded = false;
+  const visit = (input: unknown, depth: number): Json | undefined => {
+    if (++nodes > 4096 || depth > 16 || chars > MAX_CHARS) {
+      exceeded = true;
+      return;
+    }
+    if (input === null || typeof input === "boolean") return input;
+    if (typeof input === "number" && Number.isFinite(input)) return input;
+    if (typeof input === "string") {
+      chars += input.length;
+      if (chars > MAX_CHARS) {
+        exceeded = true;
+        return;
+      }
+      return scrubText(input);
+    }
+    if (Array.isArray(input)) {
+      if (input.length > 4096 - nodes) {
+        exceeded = true;
+        return;
+      }
+      const items: Json[] = [];
+      for (let i = 0; i < input.length && !exceeded; i++) {
+        const descriptor = Object.getOwnPropertyDescriptor(input, i);
+        items.push(visit(descriptor?.value, depth + 1) ?? null);
+      }
+      return items;
+    }
+    if (!object(input)) return;
+    const prototype = Object.getPrototypeOf(input);
+    if (prototype !== null && prototype !== Object.prototype) return;
+    const type = Object.getOwnPropertyDescriptor(input, "type")?.value;
     if (
-      !reference(field) ||
-      privateName.test(field.replace(/[^a-z0-9]/gi, "")) ||
-      !Object.hasOwn(value, field)
+      typeof type === "string" &&
+      type.length <= 48 &&
+      privateType.test(type.replace(/[^a-z0-9]/gi, ""))
     )
-      continue;
-    const selected = selectScalar(value[field], { kind, name, field }, policy);
-    if (selected !== undefined) result[field] = selected;
-  }
-  return Object.keys(result).length ? result : undefined;
+      return { type: "omitted" };
+    const role = Object.getOwnPropertyDescriptor(input, "role")?.value;
+    if ((role === "system" || role === "developer") && Object.hasOwn(input, "content"))
+      return { type: "omitted" };
+    const attribute = Object.getOwnPropertyDescriptor(input, "key")?.value;
+    const privateAttribute =
+      typeof attribute === "string" &&
+      (attribute.length > MAX_CHARS || credentialKey.test(attribute.replace(/[^a-z0-9]/gi, "")));
+    const fields: Record<string, Json> = Object.create(null);
+    for (const key in input) {
+      if (!Object.hasOwn(input, key)) continue;
+      chars += key.length;
+      if (++nodes > 4096 || chars > MAX_CHARS) {
+        exceeded = true;
+        break;
+      }
+      if (!reference(key) || privateName.test(key.replace(/[^a-z0-9]/gi, ""))) continue;
+      if (privateAttribute && /value$/i.test(key)) continue;
+      const field = Object.getOwnPropertyDescriptor(input, key);
+      const item = visit(field?.value, depth + 1);
+      if (exceeded) break;
+      if (item !== undefined) fields[key] = item;
+    }
+    return fields;
+  };
+  const cleaned = visit(value, 0);
+  return exceeded ? undefined : cleaned;
 }
 
 /** Text parts can occur in accepted user and frontend tool messages. Never read media sources. */
@@ -107,13 +119,11 @@ export function visibleText(value: unknown): string | undefined {
   return text || undefined;
 }
 
-export function jsonObject(source: string | undefined): Fields | undefined {
-  if (!source) return;
+export function parseJson(source: string): unknown {
   try {
-    const value: unknown = JSON.parse(source);
-    if (object(value)) return value;
+    return JSON.parse(source);
   } catch {
-    // Partial, free-form and malformed JSON cannot be selected field by field.
+    return undefined;
   }
 }
 

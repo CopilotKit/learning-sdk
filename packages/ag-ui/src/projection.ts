@@ -4,26 +4,22 @@ import {
   boundedReferences,
   type Fields,
   object,
-  type ProjectionPolicy,
   reference,
   runOutcome,
 } from "./projection-fields.js";
 import { projectInput } from "./projection-input.js";
 import { createRunStream, type Write } from "./projection-stream.js";
 
-export type { ProjectionPolicy, ProjectionScalar, RedactionContext } from "./projection-fields.js";
-
 interface ProjectionOptions {
   input: { threadId: string; runId: string; messages: readonly unknown[] };
   scope: { userId: string; threadId: string; inputMessageIds: readonly string[] };
-  policy: ProjectionPolicy;
   emit(row: { id: string; event: Fields }): void;
   gap(reason: string): void;
 }
 
 /** A run's output can be prefixed with a replay of older runs from the same thread. Content
  * events have no runId on the AG-UI wire, so only a matching lifecycle can establish a run. */
-export function createProjection({ input, scope, policy, emit, gap }: ProjectionOptions) {
+export function createProjection({ input, scope, emit, gap }: ProjectionOptions) {
   type Run = {
     id: string;
     parent?: string;
@@ -73,7 +69,6 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
   const { completeHistory, historyIds, historyCalls, inputIds } = projectInput(
     input.messages,
     scope.inputMessageIds,
-    policy,
     writer(),
     gap,
   );
@@ -109,7 +104,7 @@ export function createProjection({ input, scope, policy, emit, gap }: Projection
         parent,
         finishIndex: 0,
         modelFinished: false,
-        stream: createRunStream(write, policy, gap, historyIds, historyCalls),
+        stream: createRunStream(write, gap, historyIds, historyCalls),
       };
       runs.set(id, current);
       write(type, id, {
