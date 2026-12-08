@@ -1,33 +1,28 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/learning-mark-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/learning-mark-light.svg">
-    <img src=".github/assets/learning-mark-light.svg" alt="Learning logo" width="140">
-  </picture>
-</p>
+<div align="center">
 
-<h1 align="center">Learning SDK</h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/learning-sdk-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/learning-sdk-light.svg">
+  <img src=".github/assets/learning-sdk-light.svg" alt="Learning SDK" width="219">
+</picture>
 
-<p align="center">
-  <b>Teach your agents from what your users already do.</b>
-</p>
+### Teach your agents from what your users already do.
 
-<p align="center">
-  <a href="https://www.npmjs.com/package/learning-sdk"><img src="https://img.shields.io/npm/v/learning-sdk?logo=npm&label=npm" alt="npm version"></a>
-  <a href="https://pypi.org/project/learning-sdk/"><img src="https://img.shields.io/pypi/v/learning-sdk?logo=pypi&logoColor=white&label=pypi" alt="PyPI version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-</p>
+<a href="https://www.npmjs.com/package/learning-sdk"><img src="https://img.shields.io/npm/v/learning-sdk?logo=npm&logoColor=white&label=npm&labelColor=13131C&color=F8F3E8" alt="npm version"></a>
+<a href="https://pypi.org/project/learning-sdk/"><img src="https://img.shields.io/pypi/v/learning-sdk?logo=pypi&logoColor=white&label=pypi&labelColor=13131C&color=F8F3E8" alt="PyPI version"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-F8F3E8?labelColor=13131C" alt="License: MIT"></a>
 
-<p align="center">
-  <a href="#quickstart">Quickstart</a> ·
-  <a href="https://go.copilotkit.ai/learning-early-access-signup">Early Access</a> ·
-  <a href="#packages">Packages</a>
-</p>
+**[Quickstart](#quickstart)** · **[Packages](#packages)**
 
-<p align="center">
-  Now in early access. We're bringing teams on a few at a time.<br>
-  <a href="https://go.copilotkit.ai/learning-early-access-signup"><b>Request access →</b></a>
-</p>
+<a href="https://go.copilotkit.ai/learning-early-access-signup"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/early-access-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/early-access-light.svg">
+  <img src=".github/assets/early-access-light.svg" alt="Now in early access. Request access" width="341">
+</picture></a>
+
+</div>
+
+<br>
 
 **The Learning SDK records how people really use your product and turns it into Workflows, Insights and Skills your agents can use.**
 
