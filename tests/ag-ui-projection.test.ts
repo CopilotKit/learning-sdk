@@ -1,0 +1,507 @@
+import { describe, expect, it } from "vitest";
+import { createProjection, type ProjectionPolicy } from "../packages/ag-ui/src/projection.js";
+
+type Event = Record<string, unknown>;
+const threadId = "app-thread";
+const toolPolicy = { tools: { seat: { arguments: ["seat"], result: ["seat", "error"] } } };
+
+function capture(
+  messages: unknown[] = [],
+  inputMessageIds: string[] = [],
+  policy: ProjectionPolicy = {},
+  runId = "run",
+) {
+  const rows: { id: string; event: Event }[] = [];
+  const gaps: string[] = [];
+  const observer = createProjection({
+    input: { threadId, runId, messages },
+    scope: { threadId, userId: "user", inputMessageIds },
+    policy,
+    emit: (row) => rows.push(row),
+    gap: (reason) => gaps.push(reason),
+  });
+  const send = (type: string, data: Event = {}) => observer.event({ type, ...data });
+  const start = (id = runId, extra: Event = {}) =>
+    send("RUN_STARTED", { threadId, runId: id, ...extra });
+  const end = (id = runId, extra: Event = {}) =>
+    send("RUN_FINISHED", { threadId, runId: id, ...extra });
+  const of = (type: string) =>
+    rows.filter((row) => row.event.type === type).map((row) => row.event);
+  return { rows, gaps, send, start, end, of, finish: observer.finish };
+}
+
+describe("external run projection", () => {
+  it("projects exactly the accepted user text parts, using identical evidence across requests", () => {
+    const newest = {
+      id: "new",
+      role: "user",
+      content: [
+        { type: "text", text: "Change " },
+        { type: "image", source: "PRIVATE" },
+        { type: "text", text: "seat." },
+      ],
+      metadata: "PRIVATE",
+    };
+    const messages = [
+      { id: "old", role: "user", content: "unsent" },
+      { id: "sys", role: "system", content: "PRIVATE" },
+      newest,
+    ];
+    const first = capture(messages, ["new", "new", "sys"]);
+    const repeated = capture([...messages, newest], ["new"], {}, "another-run");
+    expect(first.of("TEXT_MESSAGE_CONTENT").map((e) => e.delta)).toEqual(["Change seat."]);
+    expect(first.rows).toEqual(repeated.rows);
+    expect(first.of("TEXT_MESSAGE_START")[0]).toMatchObject({
+      messageId: "new",
+      role: "user",
+      origin: "accepted-input",
+    });
+    expect(JSON.stringify(first.rows)).not.toMatch(/PRIVATE|unsent/);
+    first.start();
+    first.send("TEXT_MESSAGE_CHUNK", { messageId: "new", role: "user", delta: "echo" });
+    first.send("TEXT_MESSAGE_CHUNK", { messageId: "history-echo", role: "user", delta: "PRIVATE" });
+    first.end();
+    expect(first.of("TEXT_MESSAGE_CONTENT")).toHaveLength(1);
+  });
+
+  it("starts at the requested run and captures attributed children without admitting replay", () => {
+    const c = capture();
+    c.start("replayed");
+    c.send("TEXT_MESSAGE_CHUNK", { messageId: "old", delta: "PRIVATE" });
+    c.end("replayed");
+    c.start("foreign", { threadId: "another", parentRunId: "run" });
+    c.end("foreign", { threadId: "another" });
+    c.start();
+    c.start("child", { parentRunId: "run" });
+    c.send("TEXT_MESSAGE_CHUNK", { messageId: "a", delta: "child text" });
+    c.end("child");
+    c.end();
+    expect(c.of("RUN_STARTED").map((e) => e.runId)).toEqual(["run", "child"]);
+    expect(c.of("TEXT_MESSAGE_CONTENT")).toMatchObject([{ delta: "child text", runId: "child" }]);
+    expect(JSON.stringify(c.rows)).not.toMatch(/PRIVATE|replayed|foreign/);
+  });
+
+  it("normalizes shorthand, keeps tool/text ordering and redacts assembled text", () => {
+    const c = capture([], [], {
+      ...toolPolicy,
+      redact(v) {
+        return typeof v === "string" ? v.replaceAll("private", "safe") : v;
+      },
+    });
+    c.start();
+    c.send("TEXT_MESSAGE_CHUNK", { messageId: "a", delta: "pri" });
+    c.send("TEXT_MESSAGE_CHUNK", { delta: "vate" });
+    c.send("TOOL_CALL_CHUNK", {
+      toolCallId: "c",
+      toolCallName: "seat",
+      parentMessageId: "a",
+      delta: '{"seat":"12',
+    });
+    c.send("TOOL_CALL_CHUNK", { delta: 'A","headers":"PRIVATE"}' });
+    c.send("TOOL_CALL_RESULT", {
+      toolCallId: "c",
+      messageId: "t",
+      content: '{"seat":"12A","ignored":"PRIVATE"}',
+    });
+    c.end();
+    expect(c.rows.map((r) => r.event.type)).toEqual([
+      "RUN_STARTED",
+      "TEXT_MESSAGE_START",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_END",
+      "TOOL_CALL_START",
+      "TOOL_CALL_ARGS",
+      "TOOL_CALL_END",
+      "TOOL_CALL_RESULT",
+      "RUN_FINISHED",
+    ]);
+    expect(c.of("TEXT_MESSAGE_CONTENT")[0]?.delta).toBe("safe");
+    expect(c.of("TOOL_CALL_ARGS")[0]?.delta).toBe('{"seat":"12A"}');
+    expect(c.of("TOOL_CALL_RESULT")[0]).toMatchObject({
+      content: '{"seat":"12A"}',
+      toolName: "seat",
+      toolCallId: "c",
+    });
+    expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+  });
+
+  it("keeps parallel argument buffers separate and resolves a selected frontend result from history", () => {
+    const c = capture([], [], toolPolicy);
+    c.start();
+    for (const id of ["a", "b"])
+      c.send("TOOL_CALL_START", { toolCallId: id, toolCallName: "seat" });
+    for (const id of ["b", "a"]) c.send("TOOL_CALL_ARGS", { toolCallId: id, delta: '{"seat":"' });
+    for (const id of ["a", "b"]) {
+      c.send("TOOL_CALL_ARGS", { toolCallId: id, delta: `${id}"}` });
+      c.send("TOOL_CALL_END", { toolCallId: id });
+    }
+    c.end("run", { outcome: { type: "success", pendingToolCallIds: ["b"] } });
+    expect(c.of("TOOL_CALL_ARGS").map((e) => [e.toolCallId, e.delta])).toEqual([
+      ["a", '{"seat":"a"}'],
+      ["b", '{"seat":"b"}'],
+    ]);
+    expect(c.of("RUN_FINISHED")[0]?.outcome).toEqual({
+      type: "success",
+      pendingToolCallIds: ["b"],
+    });
+    const d = capture(
+      [
+        {
+          id: "previous",
+          role: "assistant",
+          content: "PRIVATE",
+          toolCalls: [
+            { type: "function", id: "b", function: { name: "seat", arguments: "PRIVATE" } },
+          ],
+        },
+        { id: "late", role: "tool", toolCallId: "b", content: '{"seat":"12B"}' },
+      ],
+      ["late"],
+      toolPolicy,
+      "next",
+    );
+    expect(d.of("TOOL_CALL_RESULT")).toMatchObject([
+      { toolName: "seat", toolCallId: "b", messageId: "late", content: '{"seat":"12B"}' },
+    ]);
+    d.start();
+    d.send("TOOL_CALL_RESULT", { messageId: "late", toolCallId: "b", content: '{"seat":"12B"}' });
+    expect(d.of("TOOL_CALL_RESULT")).toHaveLength(1);
+    expect(JSON.stringify(d.rows)).not.toContain("PRIVATE");
+  });
+
+  it("marks an unavailable result as omitted without suggesting that the tool succeeded", () => {
+    const c = capture();
+    c.start();
+    c.send("TOOL_CALL_START", { toolCallId: "call", toolCallName: "seat" });
+    c.send("TOOL_CALL_END", { toolCallId: "call" });
+    c.send("TOOL_CALL_RESULT", { messageId: "res", toolCallId: "call", content: "PRIVATE" });
+    c.end();
+    expect(c.of("CUSTOM")).toMatchObject([
+      { name: "ag-ui.tool-result-omitted", toolCallId: "call", messageId: "res" },
+    ]);
+    expect(c.of("TOOL_CALL_RESULT")).toHaveLength(0);
+  });
+
+  it("refuses excluded fields even when allowlisted, including private roles and reasoning", () => {
+    const fields = [
+      "count",
+      "headers",
+      "rawEvent",
+      "forwarded_props",
+      "encryptedValue",
+      "apiKey",
+      "authorization",
+      "nested",
+      "constructor",
+    ];
+    const c = capture([], [], { customEvents: { chosen: fields } });
+    c.start("run", { input: { state: "PRIVATE" }, metadata: "PRIVATE" });
+    c.send("TEXT_MESSAGE_START", { messageId: "system", role: "system" });
+    c.send("TEXT_MESSAGE_CONTENT", { messageId: "system", delta: "PRIVATE" });
+    c.send("TEXT_MESSAGE_END", { messageId: "system" });
+    c.send("REASONING_MESSAGE_CHUNK", { messageId: "reason", delta: "PRIVATE" });
+    c.send("STATE_SNAPSHOT", { snapshot: "PRIVATE" });
+    c.send("CUSTOM", {
+      name: "chosen",
+      value: Object.fromEntries(
+        fields.map((f) => [f, f === "count" ? 3 : f === "nested" ? ["PRIVATE"] : "PRIVATE"]),
+      ),
+    });
+    c.send("CUSTOM", { name: "unlisted", value: "PRIVATE" });
+    c.end("run", {
+      result: "PRIVATE",
+      outcome: {
+        type: "interrupt",
+        interrupts: [
+          { id: "pause", reason: "PRIVATE", responseSchema: "PRIVATE", toolCallId: "call" },
+        ],
+      },
+    });
+    expect(c.of("CUSTOM")).toMatchObject([{ name: "chosen", value: { count: 3 } }]);
+    expect(c.of("RUN_FINISHED")[0]?.outcome).toEqual({
+      type: "interrupt",
+      interrupts: [{ id: "pause", toolCallId: "call" }],
+    });
+    expect(JSON.stringify([c.rows, c.gaps])).not.toContain("PRIVATE");
+  });
+
+  it("distinguishes early and late run errors, transport failure, EOF and consumer cancellation", () => {
+    const early = capture();
+    early.send("RUN_ERROR", { message: "PRIVATE" });
+    early.finish("complete");
+    expect(early.of("RUN_ERROR")).toMatchObject([{ phase: "before-start" }]);
+    expect(JSON.stringify(early.rows)).not.toContain("PRIVATE");
+    const late = capture();
+    late.start();
+    late.end();
+    late.send("RUN_ERROR", { message: "PRIVATE" });
+    late.finish("complete");
+    expect(late.of("RUN_ERROR")).toMatchObject([{ phase: "after-finish" }]);
+    for (const reason of ["complete", "error", "cancel"] as const) {
+      const c = capture();
+      c.start();
+      c.send("TEXT_MESSAGE_START", { messageId: "a" });
+      c.send("TEXT_MESSAGE_CONTENT", { messageId: "a", delta: "partial" });
+      c.finish(reason);
+      c.finish(reason);
+      expect(c.of("TEXT_MESSAGE_END")).toMatchObject([{ incomplete: true }]);
+      expect(c.of("CUSTOM")).toMatchObject([
+        { name: "ag-ui.observation-ended", value: { reason } },
+      ]);
+    }
+  });
+
+  it("bounds envelopes and raw argument assembly and fails closed when host redaction throws", () => {
+    const c = capture([], [], {
+      ...toolPolicy,
+      redact(v, ctx) {
+        if (ctx.kind === "text") throw Error("PRIVATE");
+        return v;
+      },
+    });
+    c.start();
+    c.send("TEXT_MESSAGE_CHUNK", { messageId: "a", delta: "PRIVATE" });
+    c.send("TOOL_CALL_CHUNK", {
+      toolCallId: "huge",
+      toolCallName: "seat",
+      delta: `{"seat":"PRIVATE${"🐙".repeat(50000)}`,
+    });
+    c.send("TOOL_CALL_CHUNK", { delta: '"}' });
+    c.end();
+    expect(c.of("TEXT_MESSAGE_CONTENT")).toHaveLength(0);
+    expect(c.of("TOOL_CALL_ARGS")).toHaveLength(0);
+    expect(c.gaps.length).toBeGreaterThan(0);
+    expect(JSON.stringify([c.rows, c.gaps])).not.toContain("PRIVATE");
+    expect(c.rows.every((row) => Buffer.byteLength(JSON.stringify(row)) <= 65536)).toBe(true);
+  });
+});
+
+it("removes recognized credentials and media before buffering output or invoking host redaction", () => {
+  const seen: unknown[] = [];
+  const c = capture(
+    [
+      { id: "secret", role: "user", content: "password=PRIVATE_A" },
+      { id: "plain", role: "user", content: "Move to seat 12C." },
+    ],
+    ["secret", "plain"],
+    {
+      ...toolPolicy,
+      customEvents: { measure: ["label"] },
+      redact(v) {
+        seen.push(v);
+        return v;
+      },
+    },
+  );
+  c.start();
+  c.send("TEXT_MESSAGE_CHUNK", { messageId: "m", delta: "Bea" });
+  c.send("TEXT_MESSAGE_CHUNK", { delta: "rer PRIVATE_B" });
+  c.send("TOOL_CALL_CHUNK", {
+    toolCallId: "c",
+    toolCallName: "seat",
+    delta: '{"seat":"-----BEGIN PRIVATE KEY----- PRIVATE_KEY"}',
+  });
+  c.send("TOOL_CALL_RESULT", {
+    messageId: "t",
+    toolCallId: "c",
+    content: '{"seat":"picture: data:image/png;base64,PRIVATE_MEDIA"}',
+  });
+  c.send("CUSTOM", { name: "measure", value: { label: "api_key=PRIVATE_C" } });
+  c.end();
+  expect(JSON.stringify([c.rows, c.gaps, seen])).not.toContain("PRIVATE");
+  expect(c.of("TEXT_MESSAGE_CONTENT").some((e) => e.delta === "Move to seat 12C.")).toBe(true);
+});
+
+it("keeps credential tails out when a text span crosses the accumulation limit", () => {
+  const c = capture();
+  c.start();
+  c.send("TEXT_MESSAGE_CHUNK", { messageId: "long", delta: `${" ".repeat(8190)}Be` });
+  c.send("TEXT_MESSAGE_CHUNK", { delta: "arer PRIVATE_SUFFIX" });
+  c.end();
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE_SUFFIX");
+});
+
+it("keeps TanStack's next tool result and assistant reply in the same run across a model-call finish", () => {
+  const c = capture([], [], toolPolicy);
+  c.start();
+  c.send("TOOL_CALL_CHUNK", { toolCallId: "call", toolCallName: "seat", delta: '{"seat":"2B"}' });
+  c.end("run", { metadata: { tanstack: { finishReason: "tool_calls", extra: "PRIVATE" } } });
+  c.send("TOOL_CALL_RESULT", { messageId: "r", toolCallId: "call", content: '{"seat":"2B"}' });
+  c.send("TEXT_MESSAGE_CHUNK", { messageId: "answer", delta: "Now in 2B." });
+  c.end("run", { metadata: { tanstack: { finishReason: "stop" } } });
+  expect(c.of("TOOL_CALL_RESULT")).toMatchObject([{ toolName: "seat", content: '{"seat":"2B"}' }]);
+  expect(c.of("TEXT_MESSAGE_CONTENT")).toMatchObject([{ delta: "Now in 2B." }]);
+  expect(new Set(c.rows.map((row) => row.id)).size).toBe(c.rows.length);
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+});
+
+it("keeps concurrent subagent chunk attribution, including a uniquely identifiable continuation", () => {
+  const c = capture();
+  c.start();
+  c.send("SUBAGENT_STARTED", { subagentRunId: "child", name: "helper" });
+  c.send("TEXT_MESSAGE_CHUNK", { subagentRunId: "child", messageId: "answer", delta: "child " });
+  c.send("TEXT_MESSAGE_CHUNK", { delta: "only" });
+  c.send("TEXT_MESSAGE_CHUNK", { messageId: "parent", delta: "parent" });
+  c.send("SUBAGENT_FINISHED", { subagentRunId: "child", outcome: { type: "success" } });
+  c.end();
+  expect(c.of("TEXT_MESSAGE_CONTENT")).toMatchObject([
+    { messageId: "answer", delta: "child only", subagentRunId: "child" },
+    { messageId: "parent", delta: "parent" },
+  ]);
+});
+
+it("treats unrelated explicit run attribution and conflicting accepted message IDs as gaps", () => {
+  const c = capture(
+    [
+      { id: "clash", role: "user", content: "PRIVATE_a" },
+      { id: "clash", role: "user", content: "PRIVATE_b" },
+    ],
+    ["clash"],
+  );
+  c.start();
+  c.send("TEXT_MESSAGE_CHUNK", {
+    messageId: "wrong-thread",
+    threadId: "elsewhere",
+    delta: "PRIVATE_c",
+  });
+  c.send("TEXT_MESSAGE_CHUNK", { messageId: "wrong-run", runId: "another", delta: "PRIVATE_d" });
+  c.end();
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+  expect(c.gaps.length).toBeGreaterThan(0);
+});
+
+it("excludes internal Learning event names even if explicitly requested", () => {
+  const names = [
+    "thread.message",
+    "learning.evidence_gap",
+    "ag-ui.observation-ended",
+    "ag-ui.tool-result-omitted",
+  ];
+  const c = capture([], [], {
+    customEvents: Object.fromEntries(names.map((n) => [n, ["message"]])),
+  });
+  c.start();
+  for (const name of names) c.send("CUSTOM", { name, value: { message: "PRIVATE" } });
+  c.end();
+  expect(c.of("CUSTOM")).toHaveLength(0);
+  expect(c.gaps.length).toBeGreaterThan(0);
+});
+
+it("drops a stale output echo of protected input even when the output omits its role", () => {
+  const c = capture([{ role: "developer", id: "internal", content: "PRIVATE" }]);
+  c.start();
+  c.send("TEXT_MESSAGE_CHUNK", { messageId: "internal", delta: "PRIVATE" });
+  c.end();
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+});
+
+it("refuses ambiguous message and tool IDs instead of reusing an earlier visible role or field allowlist", () => {
+  const c = capture([], [], toolPolicy);
+  c.start();
+  c.send("TEXT_MESSAGE_START", { messageId: "m", role: "assistant" });
+  c.send("TEXT_MESSAGE_START", { messageId: "m", role: "developer" });
+  c.send("TEXT_MESSAGE_CONTENT", { messageId: "m", delta: "PRIVATE" });
+  c.send("TEXT_MESSAGE_END", { messageId: "m" });
+  c.send("TOOL_CALL_START", { toolCallId: "collision", toolCallName: "seat" });
+  c.send("TOOL_CALL_START", { toolCallId: "collision", toolCallName: "privateTool" });
+  c.send("TOOL_CALL_ARGS", { toolCallId: "collision", delta: '{"seat":"PRIVATE"}' });
+  c.send("TOOL_CALL_END", { toolCallId: "collision" });
+  c.send("TOOL_CALL_RESULT", {
+    toolCallId: "collision",
+    messageId: "return",
+    content: '{"seat":"PRIVATE"}',
+  });
+  c.end();
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+  expect(c.of("TOOL_CALL_RESULT")).toHaveLength(0);
+});
+
+it("keeps bounded terminal and input linkage records with long IDs and many interrupt references", () => {
+  const ids = Array.from({ length: 128 }, (_, i) => `ref-${i}-${"🐙".repeat(240)}`);
+  const c = capture(
+    ids.map((id) => ({ id, role: "user", content: "visible" })),
+    ids,
+  );
+  c.start("run");
+  c.end("run", {
+    outcome: {
+      type: "interrupt",
+      interrupts: ids.map((id) => ({ id, toolCallId: id, subagentRunId: id, reason: "private" })),
+    },
+  });
+  expect(c.of("RUN_STARTED")).toHaveLength(1);
+  expect(c.of("TEXT_MESSAGE_CONTENT")).toHaveLength(128);
+  expect(c.of("RUN_FINISHED")[0]?.outcome).toMatchObject({ type: "interrupt" });
+  expect(c.rows.every((row) => Buffer.byteLength(JSON.stringify(row)) <= 64 * 1024)).toBe(true);
+  expect(c.gaps.length).toBeGreaterThan(0);
+});
+
+it("reports unresolved tool calls on an interrupted, cancelled or disconnected run", () => {
+  const c = capture();
+  c.start();
+  c.send("TOOL_CALL_START", { toolCallId: "pending", toolCallName: "seat" });
+  c.send("TOOL_CALL_END", { toolCallId: "pending" });
+  c.finish("cancel");
+  expect(c.of("CUSTOM").at(-1)).toMatchObject({
+    value: { reason: "cancel", pendingToolCallIds: ["pending"] },
+  });
+});
+
+it("represents clean TanStack frontend-tool EOF as a completed model call with pending tools", () => {
+  const c = capture();
+  c.start();
+  c.send("TOOL_CALL_START", { toolCallId: "pending", toolCallName: "seat" });
+  c.send("TOOL_CALL_END", { toolCallId: "pending" });
+  c.end("run", { metadata: { tanstack: { finishReason: "tool_calls" } } });
+  c.finish("complete");
+  expect(c.of("RUN_FINISHED")[0]).toMatchObject({
+    phase: "model-call",
+    pendingToolCallIds: ["pending"],
+  });
+  expect(c.gaps).not.toContain("Observation ended without a run terminal.");
+});
+
+it("preserves a transport failure after an observed terminal without exposing its details", () => {
+  const c = capture();
+  c.start();
+  c.end();
+  c.finish("error");
+  expect(c.of("CUSTOM")).toMatchObject([
+    { name: "ag-ui.observation-ended", value: { phase: "after-finish", reason: "error" } },
+  ]);
+});
+
+it("places a named context-only call directly beside each late result for the Learning window reader", () => {
+  const history = {
+    id: "assistant",
+    role: "assistant",
+    toolCalls: [{ id: "call", type: "function", function: { name: "seat", arguments: "PRIVATE" } }],
+  };
+  const msg = { id: "result", role: "tool", toolCallId: "call", content: '{"seat":"12C"}' };
+  const c = capture([history, msg], ["result"], toolPolicy);
+  const d = capture([history], [], toolPolicy);
+  d.start();
+  d.send("TOOL_CALL_RESULT", {
+    messageId: msg.id,
+    toolCallId: msg.toolCallId,
+    content: msg.content,
+  });
+  const context = (origin: string) => ({
+    type: "TOOL_CALL_START",
+    toolCallId: "call",
+    toolCallName: "seat",
+    name: "ag-ui.tool-reference",
+    contextOnly: true,
+    origin,
+  });
+  expect(c.rows.map((r) => r.event)).toMatchObject([
+    context("accepted-input"),
+    { type: "TOOL_CALL_RESULT", toolCallId: "call", toolName: "seat" },
+  ]);
+  expect(d.rows.slice(-2).map((r) => r.event)).toMatchObject([
+    context("observed-output"),
+    { type: "TOOL_CALL_RESULT", toolCallId: "call", toolName: "seat" },
+  ]);
+  expect(JSON.stringify([c.rows, d.rows])).not.toContain("PRIVATE");
+  expect(c.rows).toEqual(capture([history, msg], ["result"], toolPolicy, "another-run").rows);
+});

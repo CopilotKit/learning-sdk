@@ -165,6 +165,7 @@ await learning.users.erase(session.user.id);
 | Package | Use it for |
 | --- | --- |
 | [`learning-sdk`](packages/learning-sdk) | Everything. The root entry is the server SDK and the ATIF codec. `learning-sdk/browser` is the browser capture. |
+| [`@learning-sdk/ag-ui`](packages/ag-ui) | Capture external agent threads from server-side AG-UI middleware or an async event stream. |
 | [`@learning-sdk/server`](packages/server) | Only the server SDK. |
 | [`@learning-sdk/browser`](packages/browser) | Only the browser capture (under 5 KB gzipped). |
 | [`@learning-sdk/react`](packages/react), [`vue`](packages/vue), [`angular`](packages/angular) | Automatic capture in framework apps. |

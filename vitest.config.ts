@@ -6,6 +6,7 @@ const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 export default defineConfig({
   resolve: {
     alias: [
+      { find: /^@learning-sdk\/ag-ui$/, replacement: at("packages/ag-ui/src/index.ts") },
       { find: /^@learning-sdk\/core\/internal$/, replacement: at("packages/core/src/internal.ts") },
       { find: /^@learning-sdk\/core$/, replacement: at("packages/core/src/index.ts") },
       { find: /^@learning-sdk\/server$/, replacement: at("packages/server/src/index.ts") },

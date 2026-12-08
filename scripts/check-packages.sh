@@ -9,7 +9,7 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/consumer" "$work/artifacts"
 cd "$project"
 pnpm -r build >/dev/null
-for package in core atif browser server learning-sdk react vue angular; do
+for package in core atif browser server learning-sdk react vue angular ag-ui; do
   (cd "packages/$package" && pnpm pack --pack-destination "$work/artifacts" >/dev/null)
 done
 uv build python --out-dir "$work/artifacts"
@@ -17,11 +17,12 @@ uv build python --out-dir "$work/artifacts"
 cd "$work/consumer"
 printf '%s\n' '{"name":"learning-consumer","private":true,"type":"module"}' > package.json
 npm install --ignore-scripts --no-audit --no-fund "$work"/artifacts/*.tgz \
-  react@19.3.1 react-dom@19.3.1 vue@3.5.47 \
+  @ag-ui/client@1.0.5 react@19.3.1 react-dom@19.3.1 vue@3.5.47 \
   @angular/core@22.3.2 @angular/platform-browser@22.3.2 @angular/compiler@22.3.2
-cp "$project/scripts/consumer.ts" "$project/scripts/browser-consumer.ts" .
+cp "$project/scripts/consumer.ts" "$project/scripts/browser-consumer.ts" "$project/scripts/ag-ui-consumer.ts" .
 "$project/node_modules/.bin/tsc" --strict --skipLibCheck --target es2022 --module nodenext \
-  --typeRoots "$project/node_modules/@types" consumer.ts
+  --typeRoots "$project/node_modules/@types" consumer.ts ag-ui-consumer.ts
+node ag-ui-consumer.js
 node consumer.js
 cp "$project/scripts/root-consumer.cjs" .
 cp "$project/tests/frameworks/"{react,vue,angular}.ts .
