@@ -17,7 +17,11 @@ const MAX_BATCH_BYTES = Math.floor((65_536 * 3) / 4);
 export const MAX_EVENT_BYTES = Math.floor((16_384 * 3) / 4);
 const MAX_DROPPED = 2_147_483_647;
 const ENVELOPE_BYTES = encoder.encode(
-  JSON.stringify({ batchId: crypto.randomUUID(), events: [], dropped: MAX_DROPPED }),
+  JSON.stringify({
+    batchId: "00000000-0000-0000-0000-000000000000",
+    events: [],
+    dropped: MAX_DROPPED,
+  }),
 ).length;
 
 export const sizeOf = (event: WireEvent) => encoder.encode(JSON.stringify(event)).length;

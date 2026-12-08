@@ -1,0 +1,42 @@
+{
+  "name": "@learning-sdk/angular",
+  "version": "0.1.0",
+  "description": "Authenticated browser capture for Angular apps.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/CopilotKit/learning-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/CopilotKit/learning-sdk/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CopilotKit/learning-sdk.git",
+    "directory": "packages/angular"
+  },
+  "engines": {
+    "node": "^22.22.3 || ^24.15.0 || >=26.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@learning-sdk/browser": "workspace:*"
+  },
+  "sideEffects": false,
+  "peerDependencies": {
+    "@angular/core": "^22.0.0"
+  }
+}

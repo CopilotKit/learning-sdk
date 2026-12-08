@@ -31,7 +31,14 @@ test("the browser bundle has no Node, validation or server code", async () => {
     metafile: true,
   });
   const inputs = Object.keys(metafile.inputs).join("\n");
-  for (const forbidden of ["zod", "fflate", "packages/server", "packages/atif", "node:"])
+  for (const forbidden of [
+    "zod",
+    "fflate",
+    "packages/server",
+    "packages/atif",
+    "@copilotkit/learning",
+    "node:",
+  ])
     assert.ok(!inputs.includes(forbidden), `bundle includes ${forbidden}`);
   assert.ok(outputFiles[0]);
 });
