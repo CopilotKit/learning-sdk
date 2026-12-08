@@ -139,7 +139,7 @@ const skill = await learning.skills.get("checkout");
 const atif = await learning.trajectories.getAtif(trajectoryId);
 ```
 
-The [reference](docs/REFERENCE.md) lists every method.
+The [TypeScript SDK README](packages/learning-sdk/README.md) lists every method.
 
 ## Send agent transcripts
 
@@ -176,7 +176,7 @@ await learning.users.erase(session.user.id);
 
 ## Reference
 
-- [TypeScript SDK](docs/REFERENCE.md)
+- [TypeScript SDK](packages/learning-sdk/README.md)
 - [Python SDK](python/README.md)
 - [Server contract](docs/SERVER-CONTRACT.md)
 - [Errors](docs/ERROR-CODES.md)
