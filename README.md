@@ -28,47 +28,47 @@
 
 For almost any task you want an agent to do, someone already does it by hand every day. Agent evals and learning have only looked at one side: the agent's own runs. The Learning SDK records the other side. It captures what each signed-in user does in your product as a Trajectory, and takes evidence from your server, such as agent transcripts. Learning reads both and returns Workflows, Insights and Skills. Every Trajectory also exports as ATIF, so the data stays yours to use in evals or fine-tuning.
 
-## How it works
+## How it fits together
 
-1. **Capture.** Record what each signed-in user does in the browser as a Trajectory.
-2. **Submit.** Send evidence from your server, such as agent transcripts.
-3. **Read.** Get back what Learning found: Workflows, Insights, Skills, the Project Graph and Trajectories.
+- [Browser capture](packages/browser) runs in your app. It records what a signed-in user does, plus any events you log, as one Trajectory per session.
+- [The server SDK](packages/server) holds your API key. It gives the browser a short-lived token and can send in agent transcripts.
+- Learning turns both into Workflows, Insights and Skills, which you read back with the same server SDK.
 
 ## Quickstart
 
-You need a Project API key, which comes with [early access](https://go.copilotkit.ai/learning-early-access-signup).
-
 ```sh
-npm install learning-sdk    # TypeScript: server SDK, browser capture, ATIF codec
-pip install learning-sdk    # Python: server SDK, sync and async
+npm install learning-sdk
 ```
 
-Identity never comes from the browser. Your server mints a capture token for the user of its verified session, and the browser connects with it.
+You need a Project API key. Keys come with [early access](https://go.copilotkit.ai/learning-early-access-signup).
 
-**1. Create the SDK on your server.** A Project API key is all it needs.
+Create the SDK on your server:
 
 ```ts
+// lib/learning.ts
 import { createLearningSdk } from "learning-sdk";
 
 export const learning = createLearningSdk({ apiKey: process.env.LEARNING_API_KEY! });
 ```
 
-**2. Add a token route.** It takes the browser's previous token, if any, so that a reconnect continues the same Trajectory.
+Add a route that gives the signed-in user a capture token. The user ID comes from your own session, so the browser can't pick one for itself.
 
 ```ts
 // app/api/learning-token/route.ts
 export async function POST(request: Request) {
   const session = await auth();
   if (!session) return new Response(null, { status: 401 });
+
   const { token } = await learning.capture.createToken({
     userId: session.user.id,
+    // The browser sends its last token back so a reconnect continues the same Trajectory.
     resume: (await request.text()) || undefined,
   });
   return new Response(token, { headers: { "cache-control": "no-store" } });
 }
 ```
 
-**3. Capture in the browser.** Create it once, in your root layout. It connects at once and sends every event as you log it.
+Start capture once in the browser, for example in your root layout:
 
 ```ts
 import { createCapture } from "learning-sdk/browser";
@@ -79,49 +79,86 @@ const capture = createCapture({
   onError: (error) => console.warn(error.code),
 });
 
-// After the product confirms the action:
 capture.log("reservation.changed", { change: "seat" });
 ```
 
-There is nothing to close. When the user leaves, the Trajectory closes on its own. Call `capture.end()` only to close it sooner.
+The Trajectory closes when the user leaves. To close it sooner, call `capture.end()`.
 
-### Framework apps
+Is your server in Python? Use the [Python SDK](python/README.md) for the first two steps.
 
-Install [`@learning-sdk/react`](packages/react), [`@learning-sdk/vue`](packages/vue),
-or [`@learning-sdk/angular`](packages/angular). Use the same server token route as
-above. Pass the app's current user to `captureWhen` to record pages, navigation,
-and control activations. Use the framework logger to add custom events to the
-same Trajectory.
+### React, Vue and Angular
 
-## Read what Learning found
+The framework packages record page views, navigation and clicks for you. They use the same token route as above.
 
-Every list is one page when awaited, and every item on every page with `for await`.
+```sh
+npm install @learning-sdk/react
+```
+
+```tsx
+import { LearningProvider } from "@learning-sdk/react";
+
+function AppRoot() {
+  const { user } = useAuth();
+  return (
+    <LearningProvider captureWhen={user}>
+      <AppRoutes />
+    </LearningProvider>
+  );
+}
+```
+
+Capture runs while `captureWhen` is truthy. To log your own events, use `useLearningLog()`:
 
 ```ts
-const page = await learning.workflows.list({ limit: 20 });
-console.log(page.items, page.nextCursor);
+const log = useLearningLog();
+log("export.requested", { format: "csv" });
+```
 
+[`@learning-sdk/vue`](packages/vue) and [`@learning-sdk/angular`](packages/angular) work the same way.
+
+## Read the results
+
+List the Workflows that Learning has found:
+
+```ts
+const { items, nextCursor } = await learning.workflows.list({ limit: 20 });
+```
+
+Or loop over every result and let the SDK fetch the pages:
+
+```ts
 for await (const insight of learning.insights.list({ workflowId: "checkout" })) {
   console.log(insight.finding);
 }
+```
 
-const metrics = await learning.workflows.getMetrics("checkout", { start: "2026-01-01", bucket: "day" });
+Get the Skill for a Workflow, or export a Trajectory as ATIF:
+
+```ts
 const skill = await learning.skills.get("checkout");
 const atif = await learning.trajectories.getAtif(trajectoryId);
 ```
 
-## Submit evidence and erase a user
+The [reference](docs/REFERENCE.md) lists every method.
+
+## Send agent transcripts
+
+If your agent keeps transcripts, send them from your server and attach them to the user's Trajectory:
 
 ```ts
-const receipt = await learning.evidence.submit({
+await learning.evidence.submit({
   sourceId: "support-agent",
-  batchId: crypto.randomUUID(), // keep it to retry with the same content
+  batchId: crypto.randomUUID(), // reuse the same ID if you retry
   trajectoryId,
   userId: session.user.id,
-  format: "claude-code",
+  format: "claude-code", // or "ag-ui", "atif", "codex", "otlp"
   content: redactedJsonl,
 });
+```
 
+## Erase a user
+
+```ts
 await learning.users.erase(session.user.id);
 ```
 
