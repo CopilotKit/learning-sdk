@@ -13,6 +13,7 @@
     "verbatimModuleSyntax": true,
     "noEmit": true,
     "paths": {
+      "@learning-sdk/ag-ui": ["./packages/ag-ui/src/index.ts"],
       "@learning-sdk/core": ["./packages/core/src/index.ts"],
       "@learning-sdk/core/internal": ["./packages/core/src/internal.ts"],
       "@learning-sdk/server": ["./packages/server/src/index.ts"],

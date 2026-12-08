@@ -7,6 +7,7 @@ const manifest = (name) =>
 
 test("every package is ESM only, side-effect free and published publicly", () => {
   for (const name of [
+    "ag-ui",
     "core",
     "server",
     "browser",
