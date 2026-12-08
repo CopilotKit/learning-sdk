@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
-import type { EvidenceBatch, EvidenceReceipt } from "@learning-sdk/server";
+import { type EvidenceBatch, type EvidenceReceipt, LearningError } from "@learning-sdk/server";
 
-export type CaptureDiagnosticCode = "capture_failed" | "scope_mismatch" | "record_dropped";
+export type CaptureDiagnosticCode = "capture_failed" | "scope_mismatch";
 
 export interface DeliveryDiagnostic {
   code:
@@ -50,7 +50,9 @@ export interface DeliveryOptions {
 
 function limit(name: string, value: number, minimum: number) {
   if (!Number.isSafeInteger(value) || value < minimum)
-    throw new RangeError(`${name} must be a safe integer of at least ${minimum}.`);
+    throw new LearningError("INVALID_CONFIG", {
+      detail: `${name} must be a safe integer of at least ${minimum}.`,
+    });
   return value;
 }
 
@@ -98,14 +100,10 @@ function failureKind(error: unknown) {
     return "access_denied";
   if (
     e?.retryable !== true ||
-    [
-      "INVALID_CONFIG",
-      "INVALID_ARGUMENT",
-      "IDEMPOTENCY_CONFLICT",
-      "NOT_FOUND",
-      "CONFLICT",
-      "ABORTED",
-    ].includes(e.code ?? "")
+    (e.code === "CONFLICT" && e.serverCode !== "IDEMPOTENCY_IN_PROGRESS") ||
+    ["INVALID_CONFIG", "INVALID_ARGUMENT", "IDEMPOTENCY_CONFLICT", "NOT_FOUND", "ABORTED"].includes(
+      e.code ?? "",
+    )
   )
     return "delivery_rejected";
   return "retry_exhausted";
@@ -230,7 +228,7 @@ export function createDelivery(options: DeliveryOptions) {
         } catch {
           purges.set(userId, undefined); // Keep the barrier until a successful host retry.
           report("outbox_failed");
-          throw new Error("The evidence outbox purge failed.");
+          throw new LearningError("OUTBOX_PURGE_FAILED", { retryable: true });
         }
         for (const scoped of [overflow, failed, denied]) {
           for (const key of scoped.keys()) if (JSON.parse(key)[0] === userId) scoped.delete(key);

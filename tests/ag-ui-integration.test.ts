@@ -97,6 +97,17 @@ it("captures accepted input on cloned AG-UI agents and keeps concurrent runs dis
   }
 });
 
+it("revokes middleware installed before consent withdrawal even when the agent runs later", async () => {
+  const { capture, batches } = server();
+  const agent = bookingAgent(threadId);
+  agent.use(capture.middleware(scope));
+  await capture.purge(scope.userId);
+  const result = await agent.runAgent({ runId: "delayed" });
+  expect(result.newMessages[0]?.content).toBe("Checking your seat.");
+  await capture.flush();
+  expect(batches).toHaveLength(0);
+});
+
 it("forwards each TanStack AI chunk and captures a tool result after its model-call finish", async () => {
   const { capture, batches } = server();
   const model = fakeText();

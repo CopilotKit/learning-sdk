@@ -1,5 +1,6 @@
 import {
   boundedReferences,
+  type CallReference,
   type Fields,
   jsonObject,
   lookup,
@@ -21,7 +22,6 @@ type Message = {
   owner: string;
   visible: boolean;
   text: string;
-  part: number;
   dropped: boolean;
 };
 type Call = { kind: "tool"; id: string; owner: string; name: string; args?: string };
@@ -34,28 +34,37 @@ export function writeResult(
   gap: Gap,
   messageId: string,
   toolCallId: string,
-  name: string | undefined,
+  call: CallReference | undefined,
   content: unknown,
   owner: string,
   options: { errored?: boolean; fromHistory?: boolean } = {},
 ) {
-  const refs = { messageId, toolCallId, ...(name && { toolName: name }), ...ownerFields(owner) };
+  const name = call?.name;
+  const refs = {
+    messageId,
+    toolCallId,
+    ...(name && { toolName: name }),
+    ...(call?.owner && { toolCallSubagentRunId: call.owner }),
+    ...ownerFields(owner),
+  };
   const fields = name && lookup(policy.tools, name)?.result;
   if (name && fields) {
     const input = jsonObject(visibleText(content));
+    let selected: ReturnType<typeof selectFields>;
     try {
-      const selected = selectFields(input, fields, "tool-result", name, policy);
-      if (selected) {
-        // The Learning reader recognizes a leading "error" field. Keep explicit failure even if
-        // the host excluded the vendor's error text from its selection.
-        const failed =
-          options.errored ||
-          (input &&
-            ((Object.hasOwn(input, "error") && Boolean(input.error)) ||
-              input.ok === false ||
-              input.success === false));
-        const output = failed ? { error: selected.error ?? true, ...selected } : selected;
-        if (options.fromHistory) {
+      selected = selectFields(input, fields, "tool-result", name, policy);
+    } catch {
+      gap("Host redaction failed.");
+    }
+    if (selected) {
+      // The Learning reader recognizes a leading "error" key, even when its value is null.
+      const failed =
+        options.errored ||
+        (input && (Boolean(input.error) || input.ok === false || input.success === false));
+      const { error, ...rest } = selected;
+      const output = failed ? { error: error || true, ...rest } : rest;
+      if (Object.keys(output).length) {
+        if (options.fromHistory && call) {
           // The worker indexes tool names from STARTs in the current evidence window.
           // This names the earlier call for the result; it carries no args or new execution.
           write("TOOL_CALL_START", messageId, {
@@ -64,7 +73,7 @@ export function writeResult(
             toolCallName: name,
             toolCallId,
             messageId,
-            ...ownerFields(owner),
+            ...ownerFields(call.owner),
           });
         }
         write("TOOL_CALL_RESULT", messageId, {
@@ -74,8 +83,6 @@ export function writeResult(
         });
         return;
       }
-    } catch {
-      gap("Host redaction failed.");
     }
   }
   write("CUSTOM", messageId, { ...refs, name: "ag-ui.tool-result-omitted", value: { ...refs } });
@@ -85,43 +92,43 @@ export function createRunStream(
   write: Write,
   policy: ProjectionPolicy,
   gap: Gap,
-  selectedIds: ReadonlySet<string>,
-  historyNames: ReadonlyMap<string, string | undefined>,
+  historyIds: ReadonlySet<string>,
+  historyCalls: ReadonlyMap<string, CallReference | undefined>,
 ) {
   // Retain IDs/names across a call end until its result, never the completed argument buffer.
   const messages = new Map<string, Message>();
   const calls = new Map<string, Call>();
-  const callNames = new Map<string, string | undefined>();
+  const callRefs = new Map<string, CallReference | undefined>();
   const pending = new Set<string>();
   const lanes = new Map<string, Entity>();
-  const agents = new Set<string>();
+  const agents = new Map<string, "active" | "closed">();
   const results = new Set<string>();
-  const seenMessages = new Set<string>();
-  let lastMessage: Message | undefined;
+  const messageOwners = new Map<string, string>();
   let customIndex = 0;
   let omitted = 0;
   const omit = () => {
     omitted = Math.min(omitted + 1, Number.MAX_SAFE_INTEGER);
   };
 
+  // An explicit message may span interleaved tool, custom, or subagent events. Redact
+  // the complete bounded message on close so no fragment bypasses a redaction rule.
   function flushText(message: Message) {
     if (message.visible && message.text && !message.dropped) {
       try {
         const delta = selectScalar(message.text, { kind: "text", role: "assistant" }, policy);
         if (typeof delta === "string" && delta) {
-          write(
-            "TEXT_MESSAGE_CONTENT",
-            message.id,
-            { messageId: message.id, role: "assistant", delta, ...ownerFields(message.owner) },
-            message.part++,
-          );
+          write("TEXT_MESSAGE_CONTENT", message.id, {
+            messageId: message.id,
+            role: "assistant",
+            delta,
+            ...ownerFields(message.owner),
+          });
         }
       } catch {
         gap("Host redaction failed.");
       }
     }
     message.text = "";
-    if (lastMessage === message) lastMessage = undefined;
   }
 
   function close(entity: Entity, incomplete: boolean) {
@@ -156,7 +163,6 @@ export function createRunStream(
 
   function appendText(message: Message, delta: unknown) {
     if (!message.visible || message.dropped || typeof delta !== "string" || !delta.length) return;
-    lastMessage = message;
     if (message.text.length + delta.length <= MAX_CHARS) {
       message.text += delta;
       return;
@@ -179,7 +185,7 @@ export function createRunStream(
   }
 
   function openText(id: string, role: unknown, owner: string): Message | undefined {
-    if (seenMessages.has(id) || seenMessages.size >= MAX_REFERENCES) {
+    if (messageOwners.has(id) || messageOwners.size >= MAX_REFERENCES) {
       const previous = messages.get(id);
       if (previous) {
         previous.visible = false;
@@ -188,15 +194,14 @@ export function createRunStream(
       gap("Message reference was ambiguous or exceeded the capture limit.");
       return;
     }
-    seenMessages.add(id);
-    const visible = (role === "assistant" || role === undefined) && !selectedIds.has(id);
+    messageOwners.set(id, owner);
+    const visible = (role === "assistant" || role === undefined) && !historyIds.has(id);
     const message: Message = {
       kind: "text",
       id,
       owner,
       visible,
       text: "",
-      part: 0,
       dropped: false,
     };
     messages.set(id, message);
@@ -207,16 +212,28 @@ export function createRunStream(
 
   function openCall(id: string, value: Fields, owner: string): Call | undefined {
     const name = reference(value.toolCallName);
-    if (!name || callNames.has(id) || callNames.size >= MAX_REFERENCES) {
-      if (callNames.has(id)) {
-        callNames.set(id, undefined);
+    if (historyCalls.has(id)) {
+      const original = historyCalls.get(id);
+      if (
+        !original ||
+        original.name !== name ||
+        (value.subagentRunId !== undefined && original.owner !== owner)
+      ) {
+        callRefs.set(id, undefined);
+        gap("Tool reference conflicted with prior input history.");
+      }
+      return;
+    }
+    if (!name || callRefs.has(id) || callRefs.size >= MAX_REFERENCES) {
+      if (callRefs.has(id)) {
+        callRefs.set(id, undefined);
         const previous = calls.get(id);
         if (previous) previous.args = undefined;
       }
       gap("Tool reference was ambiguous or exceeded the capture limit.");
       return;
     }
-    callNames.set(id, name);
+    callRefs.set(id, { name, owner });
     pending.add(id);
     const call: Call = {
       kind: "tool",
@@ -267,8 +284,12 @@ export function createRunStream(
 
   function handle(value: Fields) {
     const type = value.type;
-    const isText = type === "TEXT_MESSAGE_CHUNK" || type === "TEXT_MESSAGE_CONTENT";
-    const isTool = type === "TOOL_CALL_CHUNK";
+    const isText =
+      type === "TEXT_MESSAGE_CHUNK" ||
+      type === "TEXT_MESSAGE_CONTENT" ||
+      type === "TEXT_MESSAGE_END";
+    const isTool =
+      type === "TOOL_CALL_CHUNK" || type === "TOOL_CALL_ARGS" || type === "TOOL_CALL_END";
     const messageId = reference(value.messageId);
     const toolCallId = reference(value.toolCallId);
     let owner = reference(value.subagentRunId) ?? "";
@@ -287,8 +308,7 @@ export function createRunStream(
         omit();
         return;
       }
-      agents.add(owner);
-      if (lastMessage) flushText(lastMessage);
+      agents.set(owner, "active");
       const parentToolCallId = reference(value.parentToolCallId);
       const parentMessageId = reference(value.parentMessageId);
       write(type, owner, {
@@ -319,14 +339,22 @@ export function createRunStream(
         owner = matching[0]?.owner ?? "";
       }
     }
-    if (owner && !agents.has(owner)) {
-      omit();
-      return;
+    // AG-UI attribution is valid without lifecycle events and after a subagent closes.
+    // A call inherits its parent message's owner when its own attribution is absent.
+    if (
+      (type === "TOOL_CALL_START" || type === "TOOL_CALL_CHUNK") &&
+      typeof value.parentMessageId === "string"
+    ) {
+      const parentOwner = messageOwners.get(value.parentMessageId);
+      if (parentOwner !== undefined) {
+        if (value.subagentRunId !== undefined && owner !== parentOwner) {
+          omit();
+          return;
+        }
+        owner = parentOwner;
+      }
     }
     const lane = lanes.get(owner);
-    const target = messageId ? messages.get(messageId) : lane;
-    if (lastMessage && !(isText && target === lastMessage && lastMessage.owner === owner))
-      flushText(lastMessage);
     if (type === "TEXT_MESSAGE_CHUNK" || type === "TOOL_CALL_CHUNK") {
       chunk(value, owner, type === "TEXT_MESSAGE_CHUNK" ? "text" : "tool");
       return;
@@ -362,8 +390,7 @@ export function createRunStream(
         break;
       }
       case "TOOL_CALL_RESULT":
-        if (!messageId || !toolCallId || selectedIds.has(messageId) || results.has(messageId))
-          break;
+        if (!messageId || !toolCallId || historyIds.has(messageId) || results.has(messageId)) break;
         if (results.size >= MAX_REFERENCES) {
           gap("Tool results exceeded the capture limit.");
           break;
@@ -376,10 +403,10 @@ export function createRunStream(
           gap,
           messageId,
           toolCallId,
-          callNames.has(toolCallId) ? callNames.get(toolCallId) : historyNames.get(toolCallId),
+          callRefs.has(toolCallId) ? callRefs.get(toolCallId) : historyCalls.get(toolCallId),
           value.content,
           owner,
-          { fromHistory: !callNames.has(toolCallId) },
+          { fromHistory: !callRefs.has(toolCallId) },
         );
         break;
       case "CUSTOM": {
@@ -412,13 +439,13 @@ export function createRunStream(
       }
       case "SUBAGENT_FINISHED":
       case "SUBAGENT_ERROR": {
-        if (!owner) {
+        if (!owner || agents.get(owner) !== "active") {
           omit();
           break;
         }
         for (const entity of [...messages.values(), ...calls.values()])
           if (entity.owner === owner) close(entity, true);
-        agents.delete(owner);
+        agents.set(owner, "closed");
         const outcome =
           object(value.outcome) && ["success", "suspended"].includes(String(value.outcome.type))
             ? { type: value.outcome.type }
@@ -433,14 +460,10 @@ export function createRunStream(
 
   return {
     handle,
-    boundary() {
-      if (lastMessage) flushText(lastMessage);
-    },
     pending() {
       return pending.size ? { pendingToolCallIds: boundedReferences([...pending], gap) } : {};
     },
     modelBoundary() {
-      if (lastMessage) flushText(lastMessage);
       for (const lane of lanes.values()) close(lane, false);
     },
     close(incomplete: boolean) {

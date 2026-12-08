@@ -1,9 +1,11 @@
 import type { MiddlewareFunction } from "@ag-ui/client";
 import { LearningError } from "@learning-sdk/server";
 import { defer, finalize, tap } from "rxjs";
+import { createAdmissions } from "./admissions.js";
 import { createBatchWriter, trajectoryIdFor } from "./batches.js";
 import { createDelivery, type DeliveryOptions } from "./delivery.js";
 import { createProjection, type ProjectionPolicy } from "./projection.js";
+import { reference } from "./projection-fields.js";
 
 export type { DeliveryDiagnostic, EvidenceOutbox, OutboxDisposition } from "./delivery.js";
 export type { ProjectionPolicy, ProjectionScalar, RedactionContext } from "./projection.js";
@@ -53,7 +55,10 @@ const disabled: Observation = { event() {}, finish() {} };
 
 function validId(value: unknown, max: number): value is string {
   return (
-    typeof value === "string" && value.length > 0 && value.length <= max && !/[\p{Cc}]/u.test(value)
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= max &&
+    !/[\p{Cc}\p{Cs}]/u.test(value)
   );
 }
 
@@ -76,19 +81,32 @@ export function createAgUiCapture(options: AgUiCaptureOptions): AgUiCapture {
   const active = new Map<string, Set<() => void>>();
   const purging = new Map<string, Promise<void>>();
 
+  const admissions = createAdmissions();
+  function admit(scope: CaptureScope): (input: CaptureInput) => Observation {
+    if (
+      !scope ||
+      !validId(scope.userId, 1024) ||
+      !reference(scope.threadId) ||
+      (scope.tenantId !== undefined && !validId(scope.tenantId, 1024)) ||
+      !Array.isArray(scope.inputMessageIds) ||
+      scope.inputMessageIds.length > 4096 ||
+      !scope.inputMessageIds.every((id) => reference(id))
+    ) {
+      delivery.report("scope_mismatch");
+      return () => disabled;
+    }
+    const pinned = { ...scope, inputMessageIds: [...scope.inputMessageIds] };
+    if (purging.has(pinned.userId)) return () => disabled;
+    const admission = admissions.forSubject(pinned.userId);
+    return (input) => (admission.valid ? start(input, pinned) : disabled);
+  }
+
   function start(input: CaptureInput, scope: CaptureScope): Observation {
     try {
       if (
-        !scope ||
         !input ||
         input.threadId !== scope.threadId ||
-        !validId(scope.userId, 1024) ||
-        !validId(scope.threadId, 512) ||
-        !validId(input.runId, 512) ||
-        (scope.tenantId !== undefined && !validId(scope.tenantId, 1024)) ||
-        !Array.isArray(scope.inputMessageIds) ||
-        scope.inputMessageIds.length > 4096 ||
-        !scope.inputMessageIds.every((id) => validId(id, 512)) ||
+        !reference(input.runId) ||
         !Array.isArray(input.messages)
       ) {
         delivery.report("scope_mismatch");
@@ -134,6 +152,8 @@ export function createAgUiCapture(options: AgUiCaptureOptions): AgUiCapture {
             writer.gap("Capture stopped after an invalid event.");
             try {
               writer.finish();
+            } catch {
+              // A capture failure must also isolate errors during the last checkpoint.
             } finally {
               detach();
               delivery.report("capture_failed");
@@ -158,9 +178,10 @@ export function createAgUiCapture(options: AgUiCaptureOptions): AgUiCapture {
     }
   }
   function middleware(scope: CaptureScope): MiddlewareFunction {
+    const begin = admit(scope);
     return (input, next) =>
       defer(() => {
-        const run = start(input, scope);
+        const run = begin(input);
         try {
           return next.run(input).pipe(
             tap({
@@ -181,6 +202,8 @@ export function createAgUiCapture(options: AgUiCaptureOptions): AgUiCapture {
     events,
     ...scope
   }: CaptureScope & { input: CaptureInput; events: AsyncIterable<T> }): AsyncIterable<T> {
+    const begin = admit(scope);
+    const pinned = { threadId: input?.threadId, runId: input?.runId, messages: input?.messages };
     return {
       [Symbol.asyncIterator]() {
         const upstream = events[Symbol.asyncIterator]();
@@ -204,7 +227,7 @@ export function createAgUiCapture(options: AgUiCaptureOptions): AgUiCapture {
         }
         return {
           next(...args: [] | [unknown]) {
-            if (!finished) run ??= start(input, scope);
+            if (!finished) run ??= begin(pinned);
             return observeResult(() => upstream.next(...args));
           },
           async return(value?: unknown) {
@@ -222,6 +245,7 @@ export function createAgUiCapture(options: AgUiCaptureOptions): AgUiCapture {
     if (!validId(userId, 1024)) throw new LearningError("INVALID_ARGUMENT");
     const pending = purging.get(userId);
     if (pending) return pending;
+    admissions.revoke(userId);
     for (const discard of active.get(userId) ?? []) discard();
     const operation = delivery.purge(userId).finally(() => purging.delete(userId));
     purging.set(userId, operation);

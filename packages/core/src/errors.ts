@@ -25,6 +25,8 @@ export const learningErrorCodes = [
   "TRAJECTORY_NOT_SEALED",
   "TRAJECTORY_TOO_LARGE",
   "TRAJECTORY_CLOSED",
+  // Host-backed evidence outbox.
+  "OUTBOX_PURGE_FAILED",
   // Browser capture.
   "TOKEN_EXPIRED",
   "EVENTS_DROPPED",
@@ -53,6 +55,7 @@ const messages: Record<LearningErrorCode, string> = {
   TRAJECTORY_CLOSED: "The Trajectory is closed.",
   TOKEN_EXPIRED: "The capture token cannot be used again.",
   EVENTS_DROPPED: "Capture events were dropped.",
+  OUTBOX_PURGE_FAILED: "The evidence outbox purge failed.",
 };
 
 export interface LearningErrorOptions {

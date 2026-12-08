@@ -69,9 +69,11 @@ export function createBatchWriter(
     }
     const e = row.event;
     const text = e.type === "TEXT_MESSAGE_START" || e.type === "TEXT_MESSAGE_CONTENT";
+    // A tool result is owned by its executor; the referenced call belongs to its opener.
+    const startOwner = e.type === "TOOL_CALL_RESULT" ? e.toolCallSubagentRunId : e.subagentRunId;
     const key = JSON.stringify([
       e.runId,
-      e.subagentRunId,
+      startOwner,
       text ? "text" : "tool",
       text ? e.messageId : e.toolCallId,
     ]);
@@ -109,7 +111,7 @@ export function createBatchWriter(
           adapterVersion: e.adapterVersion,
           origin: e.origin,
           runId: e.runId,
-          subagentRunId: e.subagentRunId,
+          subagentRunId: startOwner,
           contextOnly: true,
         },
       });
