@@ -174,14 +174,12 @@ await learning.users.erase(session.user.id);
 | [`@learning-sdk/core`](packages/core) | `LearningError` and the page types the others share. |
 | [`learning-sdk` on PyPI](python) | The server SDK for Python, sync and async. |
 
-## Documentation
+## Reference
 
-There is no documentation site yet. Until there is, the reference lives in this repository:
-
-- [Reference](docs/REFERENCE.md): every method, the configuration options, how capture behaves, and ATIF
-- [Error codes](docs/ERROR-CODES.md)
-- [Server contract](docs/SERVER-CONTRACT.md)
+- [TypeScript SDK](docs/REFERENCE.md)
 - [Python SDK](python/README.md)
+- [Server contract](docs/SERVER-CONTRACT.md)
+- [Errors](docs/ERROR-CODES.md)
 
 ## Contributing
 
