@@ -1,5 +1,5 @@
 // Shared helpers for the release scripts. Every package in this repository releases together at
-// one version: the eight npm packages, the private workspace root and the Python distribution.
+// one version: the npm packages, the private workspace root and the Python distribution.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ export const NPM_PACKAGES = [
   { name: "@learning-sdk/vue", dir: "packages/vue" },
   { name: "@learning-sdk/angular", dir: "packages/angular" },
   { name: "@learning-sdk/server", dir: "packages/server" },
+  { name: "@learning-sdk/ag-ui", dir: "packages/ag-ui" },
   { name: "learning-sdk", dir: "packages/learning-sdk" },
 ];
 

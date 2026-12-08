@@ -4,7 +4,7 @@ This repository uses the same release process as CopilotKit/CopilotKit. Every pa
 
 | Registry | Package |
 | --- | --- |
-| npm | `learning-sdk`, `@learning-sdk/core`, `@learning-sdk/atif`, `@learning-sdk/browser`, `@learning-sdk/server`, `@learning-sdk/react`, `@learning-sdk/vue`, `@learning-sdk/angular` |
+| npm | `learning-sdk`, `@learning-sdk/core`, `@learning-sdk/atif`, `@learning-sdk/browser`, `@learning-sdk/server`, `@learning-sdk/react`, `@learning-sdk/vue`, `@learning-sdk/angular`, `@learning-sdk/ag-ui` |
 | PyPI | `learning-sdk` |
 
 Publishing uses trusted publishing (the registry accepts a short-lived GitHub Actions OIDC token). No npm or PyPI token exists.
@@ -40,7 +40,7 @@ npm install learning-sdk@canary
 The workflows need these settings. If a setting changes, publishing stops until the record matches again.
 
 - **GitHub environments** `npm` and `pypi` in this repository. Limit `pypi` to `main`: a release runs on the push to `main`. Allow `npm` on all branches, because canaries come from feature branches.
-- **npm bootstrap**: npm accepts a trusted publisher only for a package that exists. The seven `@learning-sdk/*` packages do not exist yet. A member of the `learning-sdk` npm org publishes them once, from a checkout at 0.0.0:
+- **npm bootstrap**: npm accepts a trusted publisher only for a package that exists. A member of the `learning-sdk` npm org publishes each new scoped package once from a checkout at 0.0.0.
 
   ```sh
   pnpm install && pnpm -r build
@@ -49,7 +49,7 @@ The workflows need these settings. If a setting changes, publishing stops until 
   ```
 
   The glob skips `learning-sdk-0.0.0.tgz`, because the unscoped `learning-sdk` exists on npm already.
-- **npm**: on npmjs.com, add a trusted publisher to each of the eight packages. Use repository `CopilotKit/learning-sdk`, workflow `publish-release.yml` and environment `npm`.
+- **npm**: on npmjs.com, add a trusted publisher to each npm package. Use repository `CopilotKit/learning-sdk`, workflow `publish-release.yml` and environment `npm`.
 - **PyPI**: on pypi.org, add a trusted publisher to `learning-sdk`. Use the same repository and workflow and the environment `pypi`.
 - **Secret** `DEVOPS_BOT_PRIVATE_KEY`, for the devops-bot GitHub App. **release / create-pr** opens the pull request with that app. A pull request opened with `GITHUB_TOKEN` does not start CI.
 
