@@ -1,0 +1,281 @@
+name: release / publish
+# Step 2 of a release, the same process as CopilotKit/CopilotKit. It publishes with OIDC trusted
+# publishing: no npm or PyPI token exists anywhere.
+#
+# Triggers:
+#   - pull_request closed: a merged release/publish/v<X.Y.Z> pull request from "release / create-pr"
+#     publishes X.Y.Z to npm (tag `latest`) and PyPI, pushes the tag vX.Y.Z and creates the
+#     GitHub Release. This is the normal flow.
+#   - workflow_dispatch, mode=stable: publishes the version on main again. Use it only when the
+#     normal flow failed. Every step skips what is already published, so a rerun is safe.
+#   - workflow_dispatch, mode=prerelease: a canary from any branch. Publishes
+#     <next patch>-canary.<run>.g<sha> to npm with the `canary` tag. No PyPI, no tag, no release.
+#
+# WARNING: the trusted publisher records name this repository, this file and an environment:
+#   npm  (npmjs.com, each of the eight packages): workflow publish-release.yml, environment npm
+#   PyPI (pypi.org, learning-sdk):               workflow publish-release.yml, environment pypi
+# Renaming this file or an environment breaks publishing until those records change too.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: stable (retry a failed release from main) or prerelease (npm canary)
+        required: true
+        type: choice
+        options: [prerelease, stable]
+      dry_run:
+        description: Build, check and run npm publish --dry-run. Publish nothing.
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: release-publish-${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'prerelease' && github.ref || 'stable' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+        (inputs.mode == 'prerelease' || github.ref == 'refs/heads/main')) ||
+      (github.event.pull_request.merged == true &&
+        startsWith(github.event.pull_request.head.ref, 'release/publish/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.meta.outputs.mode }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+      version: ${{ steps.pack.outputs.version }}
+      python_publish: ${{ steps.python.outputs.publish }}
+    steps:
+      - name: Determine mode
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "mode=$INPUT_MODE" >> "$GITHUB_OUTPUT"
+            echo "dry_run=$INPUT_DRY_RUN" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=stable" >> "$GITHUB_OUTPUT"
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # No persisted credentials: the artifacts below must never carry a token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
+        with:
+          version: '0.11.21'
+      - run: uv python install 3.14
+      - run: pnpm install --frozen-lockfile
+
+      - name: Check the release version
+        if: steps.meta.outputs.mode == 'stable' && github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p 'require("./package.json").version')
+          if [ "release/publish/v${VERSION}" != "$HEAD_REF" ]; then
+            echo "::error::The branch ${HEAD_REF} does not match the version ${VERSION} on main."
+            exit 1
+          fi
+
+      - name: Lint, types and tests
+        run: pnpm lint && pnpm typecheck && pnpm test && pnpm test:package
+      - name: Install the packed packages in a clean project
+        run: bash scripts/check-packages.sh
+        env:
+          LEARNING_TEST_PYTHON: '3.14'
+      - name: Framework capture in Chromium
+        run: pnpm exec playwright install --with-deps chromium && pnpm test:frameworks
+
+      - name: Pack the npm packages
+        id: pack
+        env:
+          MODE: ${{ steps.meta.outputs.mode }}
+        run: |
+          set -euo pipefail
+          pnpm -r build
+          if [ "$MODE" = "prerelease" ]; then
+            # For example 0.1.1-canary.42.g1a2b3c4. The "g" keeps the commit part from being numeric.
+            node scripts/release/pack.mjs --out artifacts/npm --canary "${GITHUB_RUN_NUMBER}.g${GITHUB_SHA::7}"
+          else
+            node scripts/release/pack.mjs --out artifacts/npm
+          fi
+
+      - name: Build the Python distribution
+        id: python
+        if: steps.meta.outputs.mode == 'stable'
+        env:
+          VERSION: ${{ steps.pack.outputs.version }}
+        run: |
+          set -euo pipefail
+          uv build python --out-dir artifacts/python
+          if curl -fsS "https://pypi.org/pypi/learning-sdk/${VERSION}/json" >/dev/null 2>&1; then
+            echo "PyPI already has learning-sdk ${VERSION}."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-artifacts
+          path: artifacts/
+          retention-days: 3
+          if-no-files-found: error
+
+  publish-npm:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts
+          path: artifacts
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ''
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.mode == 'prerelease' && 'canary' || 'latest' }}
+          DRY_RUN: ${{ needs.build.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          FLAGS=()
+          if [ "$DRY_RUN" = "true" ]; then FLAGS+=(--dry-run); fi
+          node scripts/release/publish-npm.mjs --dir artifacts/npm --version "$VERSION" --tag "$TAG" "${FLAGS[@]}"
+          {
+            echo "## npm"
+            echo "Version \`${VERSION}\`, tag \`${TAG}\`, dry run: ${DRY_RUN}."
+            echo "Install: \`npm install learning-sdk@${VERSION}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-python:
+    needs: build
+    if: needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true' && needs.build.outputs.python_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
+        with:
+          version: '0.11.21'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts
+          path: artifacts
+      - name: Publish to PyPI
+        run: uv publish --trusted-publishing always artifacts/python/*
+      - name: Wait for the version on PyPI
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 18); do
+            if curl -fsS "https://pypi.org/pypi/learning-sdk/${VERSION}/json" >/dev/null 2>&1; then
+              echo "PyPI has learning-sdk ${VERSION}."
+              exit 0
+            fi
+            echo "Attempt ${i}: not visible yet."
+            sleep 10
+          done
+          echo "::error::learning-sdk ${VERSION} did not appear on PyPI within 180 seconds."
+          exit 1
+
+  # The tag and the GitHub Release come last, after both registries have the version.
+  github-release:
+    needs: [build, publish-npm, publish-python]
+    if: >-
+      !cancelled() && needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true' &&
+      needs.publish-npm.result == 'success' &&
+      (needs.publish-python.result == 'success' || needs.publish-python.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read the release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: node scripts/release/extract-release-notes.mjs "$VERSION"
+      - name: Create the tag and the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md
+          fi
+          {
+            echo "## Released ${TAG}"
+            echo "- https://www.npmjs.com/package/learning-sdk/v/${VERSION}"
+            echo "- https://pypi.org/project/learning-sdk/${VERSION}/"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  notify:
+    needs: [build, publish-npm, publish-python, github-release]
+    if: >-
+      always() && needs.build.result != 'skipped' &&
+      needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post to #engr
+        env:
+          WEBHOOK: ${{ secrets.SLACK_WEBHOOK_ENGR }}
+          VERSION: ${{ needs.build.outputs.version }}
+          OK: ${{ needs.github-release.result == 'success' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WEBHOOK" ]; then
+            echo "SLACK_WEBHOOK_ENGR is not set: no Slack message."
+            exit 0
+          fi
+          if [ "$OK" = "true" ]; then
+            TEXT="Learning SDK v${VERSION} is on npm and PyPI. ${RUN_URL}"
+          else
+            TEXT=":warning: Learning SDK release v${VERSION:-?} failed. ${RUN_URL}"
+          fi
+          jq -n --arg text "$TEXT" '{text: $text}' | curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$WEBHOOK"

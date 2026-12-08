@@ -14,7 +14,6 @@
     "test": "vitest run",
     "test:package": "pnpm build && node --test tests/package.test.mjs tests/bundle-size.test.mjs",
     "lint": "biome check --error-on-warnings packages tests scripts",
-    "changeset": "changeset",
     "test:frameworks": "pnpm build && playwright test tests/frameworks/trajectory.spec.ts"
   },
   "devDependencies": {
@@ -22,7 +21,6 @@
     "@angular/core": "22.3.2",
     "@angular/platform-browser": "22.3.2",
     "@biomejs/biome": "2.6.7",
-    "@changesets/cli": "3.1.0",
     "@learning-sdk/angular": "workspace:*",
     "@learning-sdk/react": "workspace:*",
     "@learning-sdk/vue": "workspace:*",

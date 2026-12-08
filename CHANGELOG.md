@@ -1,0 +1,9 @@
+# Changelog
+
+Every package in this repository releases at one version: `learning-sdk` and the `@learning-sdk/*` packages on npm, and `learning-sdk` on PyPI.
+
+## 0.1.0
+
+Learning SDK v1. `createLearningSdk` for servers (capture tokens, evidence, sources, erasure, Workflows, Insights, Skills, the Project Graph and Trajectories), `createCapture` in `learning-sdk/browser` for live browser capture over WebSocket, and the ATIF codec. With managed Intelligence, a Project API key is the only option needed.
+
+Add React, Vue, and Angular providers for authenticated Trajectory recording (`@learning-sdk/react`, `@learning-sdk/vue`, `@learning-sdk/angular`). Pass your existing user state to start capture. Record navigation and control activations automatically, and use the framework logger to add product events.
