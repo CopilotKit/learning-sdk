@@ -1,0 +1,42 @@
+{
+  "name": "@learning-sdk/vue",
+  "version": "0.1.0",
+  "description": "Authenticated browser capture for Vue apps.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/CopilotKit/learning-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/CopilotKit/learning-sdk/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CopilotKit/learning-sdk.git",
+    "directory": "packages/vue"
+  },
+  "engines": {
+    "node": "^20.19.6 || >=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@learning-sdk/browser": "workspace:*"
+  },
+  "sideEffects": false,
+  "peerDependencies": {
+    "vue": "^3.5.0"
+  }
+}

@@ -9,19 +9,25 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/consumer" "$work/artifacts"
 cd "$project"
 pnpm -r build >/dev/null
-for package in core atif browser server learning-sdk; do
+for package in core atif browser server learning-sdk react vue angular; do
   (cd "packages/$package" && pnpm pack --pack-destination "$work/artifacts" >/dev/null)
 done
 uv build python --out-dir "$work/artifacts"
 
 cd "$work/consumer"
 printf '%s\n' '{"name":"learning-consumer","private":true,"type":"module"}' > package.json
-npm install --ignore-scripts --no-audit --no-fund "$work"/artifacts/*.tgz
+npm install --ignore-scripts --no-audit --no-fund "$work"/artifacts/*.tgz \
+  react@19.3.1 react-dom@19.3.1 vue@3.5.47 \
+  @angular/core@22.3.2 @angular/platform-browser@22.3.2 @angular/compiler@22.3.2
 cp "$project/scripts/consumer.ts" "$project/scripts/browser-consumer.ts" .
 "$project/node_modules/.bin/tsc" --strict --skipLibCheck --target es2022 --module nodenext \
   --typeRoots "$project/node_modules/@types" consumer.ts
 node consumer.js
 cp "$project/scripts/root-consumer.cjs" .
+cp "$project/tests/frameworks/"{react,vue,angular}.ts .
+# Resolve the framework and SDK imports from the installed tarballs.
+"$project/node_modules/.bin/esbuild" react.ts vue.ts angular.ts --bundle --platform=browser \
+  --format=esm --tsconfig-raw='{"compilerOptions":{"experimentalDecorators":true}}' --outdir=framework-build
 node root-consumer.cjs
 "$project/node_modules/.bin/esbuild" browser-consumer.ts --bundle --platform=browser --format=esm \
   --outdir=browser-build

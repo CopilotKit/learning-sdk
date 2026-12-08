@@ -36,6 +36,14 @@ export interface Capture {
   readonly status: CaptureStatus;
 }
 
+interface ManagedCapture {
+  token(previous: string | undefined, signal: AbortSignal): Promise<string>;
+  onJoined(token: string): void;
+  onUserChanged(): void;
+  onClosed(error?: LearningError): void;
+  onError(error: LearningError): void;
+}
+
 export interface CaptureDependencies {
   open?: OpenChannel;
   random?: () => number;
@@ -67,6 +75,18 @@ export function createCapture(
   options: CaptureOptions,
   dependencies: CaptureDependencies = {},
 ): Capture {
+  return runCapture(options, dependencies);
+}
+
+export function createManagedCapture(managed: ManagedCapture) {
+  return runCapture({ token: "", onError: managed.onError }, {}, managed);
+}
+
+function runCapture(
+  options: CaptureOptions,
+  dependencies: CaptureDependencies,
+  managed?: ManagedCapture,
+): Capture & { suspend(): void } {
   const open = dependencies.open ?? openCaptureChannel;
   const random = dependencies.random ?? Math.random;
   const outbox = new Outbox();
@@ -75,6 +95,7 @@ export function createCapture(
   let status: CaptureStatus = "connecting";
   let ending = false;
   let current: string | undefined;
+  let user: string | undefined;
   let usedString = false;
   let trajectoryId: string | undefined;
   let channel: CaptureChannel | undefined;
@@ -99,11 +120,15 @@ export function createCapture(
   const onPageHide = (event: Event) => {
     // A page kept in the back/forward cache can come back and continue.
     if ((event as PageTransitionEvent).persisted) return;
+    suspend();
+  };
+
+  function suspend() {
     // Best effort: hand everything waiting to the open socket without waiting for replies.
     if (channel && status === "connected")
       channel.flush([...(held ? [held] : []), ...outbox.drain()]);
     close();
-  };
+  }
 
   function close(error?: LearningError) {
     if (status === "closed") return;
@@ -113,10 +138,22 @@ export function createCapture(
     session.abort();
     cancelSleep();
     wake();
+    managed?.onClosed(error);
     if (error) report(error);
   }
 
   async function nextToken(): Promise<string> {
+    if (managed) {
+      const request = new AbortController();
+      try {
+        return await withTimeout(
+          managed.token(current, AbortSignal.any([session.signal, request.signal])),
+          TOKEN_TIMEOUT_MS,
+        );
+      } finally {
+        request.abort();
+      }
+    }
     const source = options.token;
     if (typeof source === "string") {
       if (usedString) throw new LearningError("TOKEN_EXPIRED");
@@ -182,6 +219,13 @@ export function createCapture(
         const token = await nextToken();
         if (isClosed()) return;
         const grant = decodeCaptureToken(token);
+        if (managed && user !== undefined && grant.user !== user) {
+          held = undefined;
+          outbox.drain();
+          reportingDrops = false;
+          managed.onUserChanged();
+        }
+        user = grant.user;
         if (trajectoryId !== undefined && grant.trajectoryId !== trajectoryId)
           // A new Trajectory. The batch on the wire may already be stored in the old one, so
           // resending it here could store it twice.
@@ -203,6 +247,7 @@ export function createCapture(
         if (isClosed()) return;
         channel = ch;
         status = "connected";
+        managed?.onJoined(token);
         stable = setTimeout(() => (failures = 0), STABLE_CONNECTION_MS);
         await serve(ch, lost);
         return close();
@@ -215,7 +260,7 @@ export function createCapture(
         ch?.close();
       }
       if (isClosed()) return;
-      const renewable = typeof options.token === "function";
+      const renewable = managed !== undefined || typeof options.token === "function";
       if (ending) return close();
       if (error.code === "TOKEN_EXPIRED") return close(error);
       if (error.code === "TRAJECTORY_CLOSED" || error.code === "NOT_FOUND") {
@@ -224,13 +269,14 @@ export function createCapture(
       } else if (
         (!error.retryable && !renewable) ||
         error.code === "FORBIDDEN" ||
+        (managed && !error.retryable) ||
         (error.code === "NOT_ENTITLED" && !error.retryable)
       ) {
         return close(error);
-      } else {
-        report(error);
       }
       status = "reconnecting";
+      if (error.code !== "TRAJECTORY_CLOSED" && error.code !== "NOT_FOUND") report(error);
+      if (isClosed() || ending) return close();
       await sleep();
     }
   }
@@ -240,15 +286,15 @@ export function createCapture(
 
   if (dependencies.open === undefined && typeof WebSocket === "undefined") {
     status = "closed";
-    queueMicrotask(() =>
-      report(
-        new LearningError("INVALID_CONFIG", {
-          detail: "createCapture needs a browser with WebSocket.",
-        }),
-      ),
-    );
+    queueMicrotask(() => {
+      const error = new LearningError("INVALID_CONFIG", {
+        detail: "createCapture needs a browser with WebSocket.",
+      });
+      managed?.onClosed(error);
+      report(error);
+    });
   } else {
-    target?.addEventListener("pagehide", onPageHide);
+    if (!managed) target?.addEventListener("pagehide", onPageHide);
     void run();
   }
 
@@ -281,10 +327,11 @@ export function createCapture(
       wake();
       return true;
     },
+    suspend,
     end() {
       if (status === "closed" || ending) return;
       ending = true;
-      if (status !== "connected" && !held && !outbox.pending) return close();
+      if (status !== "connected" && (managed || (!held && !outbox.pending))) return close();
       endTimer = setTimeout(() => close(), END_TIMEOUT_MS);
       wake();
     },

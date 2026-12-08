@@ -17,6 +17,14 @@ Every failure is one `LearningError` with a typed `code`. See [Error codes](docs
 npm install learning-sdk
 ```
 
+## Automatic capture in framework apps
+
+Install [`@learning-sdk/react`](packages/react), [`@learning-sdk/vue`](packages/vue),
+or [`@learning-sdk/angular`](packages/angular). Use the same server token route shown
+below. Pass the app's current user to `captureWhen` to record pages, navigation,
+and control activations. Use the framework logger to add custom events to the
+same Trajectory.
+
 ## Quickstart: capture in the browser
 
 Identity never comes from the browser. Your server mints a capture token for the user of its verified session, and the browser connects with it.

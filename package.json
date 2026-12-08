@@ -14,15 +14,30 @@
     "test": "vitest run",
     "test:package": "pnpm build && node --test tests/package.test.mjs tests/bundle-size.test.mjs",
     "lint": "biome check --error-on-warnings packages tests scripts",
-    "changeset": "changeset"
+    "changeset": "changeset",
+    "test:frameworks": "pnpm build && playwright test tests/frameworks/trajectory.spec.ts"
   },
   "devDependencies": {
+    "@angular/compiler": "22.3.2",
+    "@angular/core": "22.3.2",
+    "@angular/platform-browser": "22.3.2",
     "@biomejs/biome": "2.6.7",
     "@changesets/cli": "3.1.0",
+    "@learning-sdk/angular": "workspace:*",
+    "@learning-sdk/react": "workspace:*",
+    "@learning-sdk/vue": "workspace:*",
+    "@playwright/test": "^1.65.2",
     "@types/node": "22.20.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "esbuild": "0.27.7",
     "fflate": "0.8.3",
+    "jsdom": "^26.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "rxjs": "^7.8.2",
     "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "vitest": "4.1.12",
+    "vue": "3.5.47"
   }
 }
