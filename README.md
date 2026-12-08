@@ -36,13 +36,13 @@ For almost any task you want an agent to do, someone already does it by hand eve
 
 ## Quickstart
 
+Get a Project API key through [early access](https://go.copilotkit.ai/learning-early-access-signup), then install the SDK:
+
 ```sh
 npm install learning-sdk
 ```
 
-You need a Project API key. Keys come with [early access](https://go.copilotkit.ai/learning-early-access-signup).
-
-Create the SDK on your server:
+Create the SDK on your server with that key:
 
 ```ts
 // lib/learning.ts
