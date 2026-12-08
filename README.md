@@ -36,7 +36,7 @@ For almost any task you want an agent to do, someone already does it by hand eve
 
 ## Quickstart
 
-Get a Project API key through [early access](https://dashboard.operations.copilotkit.ai/early-access/learning?ref=learning_sdk_readme), then install the SDK:
+Learning is in early access, and the SDK needs a Project API key from that access. [Join the waitlist](https://dashboard.operations.copilotkit.ai/early-access/learning?ref=learning_sdk_readme) to request it. With a key, install the SDK:
 
 ```sh
 npm install learning-sdk
