@@ -85,7 +85,7 @@ jobs:
             MODE=stable DRY_RUN="$INPUT_DRY_RUN" RELEASE=true
             # First-parent history, with merge commits compared to their first parent: a release
             # pull request merged with a merge commit resolves to that merge commit on main.
-            SOURCE=$(git log -1 --format=%H --first-parent --diff-merges=first-parent -G '"version":' "$GITHUB_SHA" -- package.json)
+            SOURCE=$(git log -1 --no-patch --format=%H --first-parent --diff-merges=first-parent -G '"version":' "$GITHUB_SHA" -- package.json)
             if [ "$(version "$SOURCE")" = "0.0.0" ]; then
               echo "::error::Nothing to retry: main has not released a version yet."
               exit 1
