@@ -24,8 +24,10 @@
   <a href="#packages">Packages</a>
 </p>
 
-> [!NOTE]
-> Learning is in early access. The SDK needs a Project API key, and keys are only available to early-access teams for now. [Request early access](https://go.copilotkit.ai/learning-early-access-signup).
+<p align="center">
+  Now in early access. We're bringing teams on a few at a time.<br>
+  <a href="https://go.copilotkit.ai/learning-early-access-signup"><b>Request access →</b></a>
+</p>
 
 **The Learning SDK records how people really use your product and turns it into Workflows, Insights and Skills your agents can use.**
 
