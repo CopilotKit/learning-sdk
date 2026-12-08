@@ -1,22 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { createProjection, type ProjectionPolicy } from "../packages/ag-ui/src/projection.js";
+import { createProjection } from "../packages/ag-ui/src/projection.js";
 
 type Event = Record<string, unknown>;
 const threadId = "app-thread";
-const toolPolicy = { tools: { seat: { arguments: ["seat"], result: ["seat", "error"] } } };
 
-function capture(
-  messages: unknown[] = [],
-  inputMessageIds: string[] = [],
-  policy: ProjectionPolicy = {},
-  runId = "run",
-) {
+function capture(messages: unknown[] = [], inputMessageIds: string[] = [], runId = "run") {
   const rows: { id: string; event: Event }[] = [];
   const gaps: string[] = [];
   const observer = createProjection({
     input: { threadId, runId, messages },
     scope: { threadId, userId: "user", inputMessageIds },
-    policy,
     emit: (row) => rows.push(row),
     gap: (reason) => gaps.push(reason),
   });
@@ -48,7 +41,7 @@ describe("external run projection", () => {
       newest,
     ];
     const first = capture(messages, ["new", "new", "sys"]);
-    const repeated = capture([...messages, newest], ["new"], {}, "another-run");
+    const repeated = capture([...messages, newest], ["new"], "another-run");
     expect(first.of("TEXT_MESSAGE_CONTENT").map((e) => e.delta)).toEqual(["Change seat."]);
     expect(first.rows).toEqual(repeated.rows);
     expect(first.of("TEXT_MESSAGE_START")[0]).toMatchObject({
@@ -82,15 +75,10 @@ describe("external run projection", () => {
   });
 
   it("normalizes shorthand, keeps tool/text ordering and redacts assembled text", () => {
-    const c = capture([], [], {
-      ...toolPolicy,
-      redact(v) {
-        return typeof v === "string" ? v.replaceAll("private", "safe") : v;
-      },
-    });
+    const c = capture();
     c.start();
-    c.send("TEXT_MESSAGE_CHUNK", { messageId: "a", delta: "pri" });
-    c.send("TEXT_MESSAGE_CHUNK", { delta: "vate" });
+    c.send("TEXT_MESSAGE_CHUNK", { messageId: "a", delta: "Move " });
+    c.send("TEXT_MESSAGE_CHUNK", { delta: "now" });
     c.send("TOOL_CALL_CHUNK", {
       toolCallId: "c",
       toolCallName: "seat",
@@ -101,7 +89,7 @@ describe("external run projection", () => {
     c.send("TOOL_CALL_RESULT", {
       toolCallId: "c",
       messageId: "t",
-      content: '{"seat":"12A","ignored":"PRIVATE"}',
+      content: '{"seat":"12A","authorization":"PRIVATE"}',
     });
     c.end();
     expect(c.rows.map((r) => r.event.type)).toEqual([
@@ -115,7 +103,7 @@ describe("external run projection", () => {
       "TOOL_CALL_RESULT",
       "RUN_FINISHED",
     ]);
-    expect(c.of("TEXT_MESSAGE_CONTENT")[0]?.delta).toBe("safe");
+    expect(c.of("TEXT_MESSAGE_CONTENT")[0]?.delta).toBe("Move now");
     expect(c.of("TOOL_CALL_ARGS")[0]?.delta).toBe('{"seat":"12A"}');
     expect(c.of("TOOL_CALL_RESULT")[0]).toMatchObject({
       content: '{"seat":"12A"}',
@@ -126,7 +114,7 @@ describe("external run projection", () => {
   });
 
   it("keeps parallel argument buffers separate and resolves a selected frontend result from history", () => {
-    const c = capture([], [], toolPolicy);
+    const c = capture();
     c.start();
     for (const id of ["a", "b"])
       c.send("TOOL_CALL_START", { toolCallId: id, toolCallName: "seat" });
@@ -157,7 +145,6 @@ describe("external run projection", () => {
         { id: "late", role: "tool", toolCallId: "b", content: '{"seat":"12B"}' },
       ],
       ["late"],
-      toolPolicy,
       "next",
     );
     expect(d.of("TOOL_CALL_RESULT")).toMatchObject([
@@ -174,7 +161,7 @@ describe("external run projection", () => {
     c.start();
     c.send("TOOL_CALL_START", { toolCallId: "call", toolCallName: "seat" });
     c.send("TOOL_CALL_END", { toolCallId: "call" });
-    c.send("TOOL_CALL_RESULT", { messageId: "res", toolCallId: "call", content: "PRIVATE" });
+    c.send("TOOL_CALL_RESULT", { messageId: "res", toolCallId: "call", content: "x".repeat(8193) });
     c.end();
     expect(c.of("CUSTOM")).toMatchObject([
       { name: "ag-ui.tool-result-omitted", toolCallId: "call", messageId: "res" },
@@ -182,7 +169,7 @@ describe("external run projection", () => {
     expect(c.of("TOOL_CALL_RESULT")).toHaveLength(0);
   });
 
-  it("refuses excluded fields even when allowlisted, including private roles and reasoning", () => {
+  it("protects private roles and removes nested private fields before evidence is queued", () => {
     const fields = [
       "count",
       "headers",
@@ -191,10 +178,9 @@ describe("external run projection", () => {
       "encryptedValue",
       "apiKey",
       "authorization",
-      "nested",
       "constructor",
     ];
-    const c = capture([], [], { customEvents: { chosen: fields } });
+    const c = capture();
     c.start("run", { input: { state: "PRIVATE" }, metadata: "PRIVATE" });
     c.send("TEXT_MESSAGE_START", { messageId: "system", role: "system" });
     c.send("TEXT_MESSAGE_CONTENT", { messageId: "system", delta: "PRIVATE" });
@@ -203,11 +189,12 @@ describe("external run projection", () => {
     c.send("STATE_SNAPSHOT", { snapshot: "PRIVATE" });
     c.send("CUSTOM", {
       name: "chosen",
-      value: Object.fromEntries(
-        fields.map((f) => [f, f === "count" ? 3 : f === "nested" ? ["PRIVATE"] : "PRIVATE"]),
-      ),
+      value: Object.fromEntries(fields.map((f) => [f, f === "count" ? 3 : "PRIVATE"])),
     });
-    c.send("CUSTOM", { name: "unlisted", value: "PRIVATE" });
+    c.send("CUSTOM", {
+      name: "product.payload",
+      value: { label: "saved", details: [{ password: "PRIVATE", status: "ok" }] },
+    });
     c.end("run", {
       result: "PRIVATE",
       outcome: {
@@ -217,7 +204,10 @@ describe("external run projection", () => {
         ],
       },
     });
-    expect(c.of("CUSTOM")).toMatchObject([{ name: "chosen", value: { count: 3 } }]);
+    expect(c.of("CUSTOM")).toMatchObject([
+      { name: "chosen", value: { count: 3 } },
+      { name: "product.payload", value: { label: "saved", details: [{ status: "ok" }] } },
+    ]);
     expect(c.of("RUN_FINISHED")[0]?.outcome).toEqual({
       type: "interrupt",
       interrupts: [{ id: "pause", toolCallId: "call" }],
@@ -251,16 +241,10 @@ describe("external run projection", () => {
     }
   });
 
-  it("bounds envelopes and raw argument assembly and fails closed when host redaction throws", () => {
-    const c = capture([], [], {
-      ...toolPolicy,
-      redact(v, ctx) {
-        if (ctx.kind === "text") throw Error("PRIVATE");
-        return v;
-      },
-    });
+  it("bounds envelopes and omits oversized text and arguments", () => {
+    const c = capture();
     c.start();
-    c.send("TEXT_MESSAGE_CHUNK", { messageId: "a", delta: "PRIVATE" });
+    c.send("TEXT_MESSAGE_CHUNK", { messageId: "a", delta: "PRIVATE".repeat(2000) });
     c.send("TOOL_CALL_CHUNK", {
       toolCallId: "huge",
       toolCallName: "seat",
@@ -276,22 +260,13 @@ describe("external run projection", () => {
   });
 });
 
-it("removes recognized credentials and media before buffering output or invoking host redaction", () => {
-  const seen: unknown[] = [];
+it("removes recognized credentials and media before buffering output", () => {
   const c = capture(
     [
       { id: "secret", role: "user", content: "password=PRIVATE_A" },
       { id: "plain", role: "user", content: "Move to seat 12C." },
     ],
     ["secret", "plain"],
-    {
-      ...toolPolicy,
-      customEvents: { measure: ["label"] },
-      redact(v) {
-        seen.push(v);
-        return v;
-      },
-    },
   );
   c.start();
   c.send("TEXT_MESSAGE_CHUNK", { messageId: "m", delta: "Bea" });
@@ -308,7 +283,7 @@ it("removes recognized credentials and media before buffering output or invoking
   });
   c.send("CUSTOM", { name: "measure", value: { label: "api_key=PRIVATE_C" } });
   c.end();
-  expect(JSON.stringify([c.rows, c.gaps, seen])).not.toContain("PRIVATE");
+  expect(JSON.stringify([c.rows, c.gaps])).not.toContain("PRIVATE");
   expect(c.of("TEXT_MESSAGE_CONTENT").some((e) => e.delta === "Move to seat 12C.")).toBe(true);
 });
 
@@ -322,7 +297,7 @@ it("keeps credential tails out when a text span crosses the accumulation limit",
 });
 
 it("keeps TanStack's next tool result and assistant reply in the same run across a model-call finish", () => {
-  const c = capture([], [], toolPolicy);
+  const c = capture();
   c.start();
   c.send("TOOL_CALL_CHUNK", { toolCallId: "call", toolCallName: "seat", delta: '{"seat":"2B"}' });
   c.end("run", { metadata: { tanstack: { finishReason: "tool_calls", extra: "PRIVATE" } } });
@@ -377,9 +352,7 @@ it("excludes internal Learning event names even if explicitly requested", () => 
     "ag-ui.observation-ended",
     "ag-ui.tool-result-omitted",
   ];
-  const c = capture([], [], {
-    customEvents: Object.fromEntries(names.map((n) => [n, ["message"]])),
-  });
+  const c = capture();
   c.start();
   for (const name of names) c.send("CUSTOM", { name, value: { message: "PRIVATE" } });
   c.end();
@@ -395,8 +368,8 @@ it("drops a stale output echo of protected input even when the output omits its 
   expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
 });
 
-it("refuses ambiguous message and tool IDs instead of reusing an earlier visible role or field allowlist", () => {
-  const c = capture([], [], toolPolicy);
+it("refuses ambiguous message and tool IDs instead of attributing content to the wrong role or tool", () => {
+  const c = capture();
   c.start();
   c.send("TEXT_MESSAGE_START", { messageId: "m", role: "assistant" });
   c.send("TEXT_MESSAGE_START", { messageId: "m", role: "developer" });
@@ -478,8 +451,8 @@ it("places a named context-only call directly beside each late result for the Le
     toolCalls: [{ id: "call", type: "function", function: { name: "seat", arguments: "PRIVATE" } }],
   };
   const msg = { id: "result", role: "tool", toolCallId: "call", content: '{"seat":"12C"}' };
-  const c = capture([history, msg], ["result"], toolPolicy);
-  const d = capture([history], [], toolPolicy);
+  const c = capture([history, msg], ["result"]);
+  const d = capture([history], []);
   d.start();
   d.send("TOOL_CALL_RESULT", {
     messageId: msg.id,
@@ -503,20 +476,15 @@ it("places a named context-only call directly beside each late result for the Le
     { type: "TOOL_CALL_RESULT", toolCallId: "call", toolName: "seat" },
   ]);
   expect(JSON.stringify([c.rows, d.rows])).not.toContain("PRIVATE");
-  expect(c.rows).toEqual(capture([history, msg], ["result"], toolPolicy, "another-run").rows);
+  expect(c.rows).toEqual(capture([history, msg], ["result"], "another-run").rows);
 });
 
 it("redacts an entire logical message when a product event interleaves its deltas", () => {
-  const c = capture([], [], {
-    customEvents: { progress: ["step"] },
-    redact(v) {
-      return typeof v === "string" ? v.replaceAll("customer-number", "masked") : v;
-    },
-  });
+  const c = capture();
   c.start();
   for (const [id, first, second] of [
     ["a", "Bearer ", "SYNTHETIC_TOKEN_VALUE"],
-    ["b", "customer-", "number"],
+    ["b", "password=", "SYNTHETIC_PASSWORD_VALUE"],
   ] as const) {
     c.send("TEXT_MESSAGE_START", { messageId: id });
     c.send("TEXT_MESSAGE_CONTENT", { messageId: id, delta: first });
@@ -525,13 +493,13 @@ it("redacts an entire logical message when a product event interleaves its delta
     c.send("TEXT_MESSAGE_END", { messageId: id });
   }
   c.end();
-  expect(c.of("TEXT_MESSAGE_CONTENT").map((e) => e.delta)).toEqual(["[redacted]", "masked"]);
+  expect(c.of("TEXT_MESSAGE_CONTENT").map((e) => e.delta)).toEqual(["[redacted]", "[redacted]"]);
 });
 
 it.each([null, false, ""])(
   "keeps an empty error field (%j) from making a successful tool result look like a failure",
   (error) => {
-    const c = capture([], [], { tools: { seat: { result: ["error", "seat"] } } });
+    const c = capture();
     c.start();
     c.send("TOOL_CALL_START", { toolCallId: "c", toolCallName: "seat" });
     c.send("TOOL_CALL_END", { toolCallId: "c" });
@@ -552,7 +520,6 @@ it("keeps the verified run identity stable when the producer reuses its mutable 
   const p = createProjection({
     input,
     scope,
-    policy: {},
     emit: (row) => rows.push(row.event),
     gap() {},
   });
@@ -587,7 +554,7 @@ it("fails closed on uninspected history instead of publishing a developer messag
 });
 
 it("keeps attribution without a subagent lifecycle, after a terminal, and under a finished parent", () => {
-  const c = capture([], [], { customEvents: { progress: ["count"] } });
+  const c = capture();
   c.start("replay");
   c.send("TEXT_MESSAGE_CHUNK", { messageId: "replay", subagentRunId: "helper", delta: "PRIVATE" });
   c.end("replay");
@@ -626,7 +593,7 @@ it("keeps attribution without a subagent lifecycle, after a terminal, and under 
 });
 
 it("binds an untagged tool invocation to its parent message and keeps conflicting attribution out", () => {
-  const c = capture([], [], toolPolicy);
+  const c = capture();
   c.start();
   c.send("TEXT_MESSAGE_START", { messageId: "parent", subagentRunId: "helper" });
   c.send("TEXT_MESSAGE_END", { messageId: "parent" });
@@ -675,7 +642,6 @@ it("keeps a late result's executor distinct from the historical call owner and e
       },
     ],
     [],
-    toolPolicy,
   );
   c.start();
   c.send("TOOL_CALL_START", {
@@ -711,7 +677,7 @@ it.each([129, 4097])(
       type: "function",
       function: { name: "seat", arguments: "PRIVATE" },
     }));
-    const c = capture([{ id: "prior", role: "assistant", toolCalls }], [], toolPolicy);
+    const c = capture([{ id: "prior", role: "assistant", toolCalls }], []);
     c.start();
     const id = `call-${count - 1}`;
     c.send("TOOL_CALL_START", { toolCallId: id, toolCallName: "seat" });
@@ -735,7 +701,6 @@ it("withholds a result if an observed opener conflicts with its historical owner
       },
     ],
     [],
-    toolPolicy,
   );
   c.start();
   c.send("TOOL_CALL_START", { toolCallId: "c", toolCallName: "seat", subagentRunId: "other" });
@@ -747,4 +712,67 @@ it("withholds a result if an observed opener conflicts with its historical owner
   c.end();
   expect(c.of("TOOL_CALL_RESULT")).toHaveLength(0);
   expect(JSON.stringify(c.rows)).not.toContain("PRIVATE");
+});
+
+it("captures plain text tool output and arbitrary named custom event JSON by default", () => {
+  const c = capture();
+  c.start();
+  c.send("TOOL_CALL_START", { toolCallId: "c", toolCallName: "setSeat" });
+  c.send("TOOL_CALL_END", { toolCallId: "c" });
+  c.send("TOOL_CALL_RESULT", { toolCallId: "c", messageId: "r", content: "Seat 14C assigned." });
+  c.send("CUSTOM", {
+    name: "booking.finalized",
+    value: [{ seat: "14C", cookie: "PRIVATE_COOKIE" }, 42, false, null],
+  });
+  c.end();
+  expect(c.of("TOOL_CALL_RESULT")).toMatchObject([{ content: "Seat 14C assigned." }]);
+  expect(c.of("CUSTOM")).toMatchObject([
+    { name: "booking.finalized", value: [{ seat: "14C" }, 42, false, null] },
+  ]);
+  expect(JSON.stringify(c.rows)).not.toContain("PRIVATE_COOKIE");
+});
+
+it("does not persist tagged media or credential attributes under generic keys", () => {
+  const c = capture();
+  c.start();
+  c.send("TOOL_CALL_START", { toolCallId: "c", toolCallName: "read" });
+  c.send("TOOL_CALL_ARGS", {
+    toolCallId: "c",
+    delta: JSON.stringify({
+      part: { type: "reasoning", content: "PRIVATE_REASONING" },
+      query: "seat",
+    }),
+  });
+  c.send("TOOL_CALL_END", { toolCallId: "c" });
+  c.send("TOOL_CALL_RESULT", {
+    messageId: "result",
+    toolCallId: "c",
+    content: JSON.stringify({
+      attrs: [
+        { key: "api_key", value: "PRIVATE_KEY" },
+        { key: "id", value: "visible" },
+      ],
+      media: [{ type: "image_url", data: "PRIVATE_IMAGE" }],
+      generic: { type: "file", url: "https://files.test/PRIVATE_FILE" },
+      rawOutput: "PRIVATE_VENDOR_PAYLOAD",
+    }),
+  });
+  c.end();
+  const evidence = JSON.stringify(c.rows);
+  expect(evidence).not.toContain("PRIVATE_");
+  expect(evidence).toContain("visible");
+  expect(evidence).toContain("query");
+});
+
+it("omits oversized or cyclic custom data and continues capture", () => {
+  const c = capture();
+  const cyclic = { next: {} };
+  cyclic.next = cyclic;
+  c.start();
+  c.send("CUSTOM", { name: "too-many-values", value: Array.from({ length: 4097 }, () => 1) });
+  c.send("CUSTOM", { name: "cyclic", value: cyclic });
+  c.send("CUSTOM", { name: "still-observed", value: false });
+  c.end();
+  expect(c.of("CUSTOM")).toMatchObject([{ name: "still-observed", value: false }]);
+  expect(c.gaps).toContain("Custom event value was unavailable or exceeded the capture limit.");
 });

@@ -3,9 +3,8 @@ import {
   type Fields,
   MAX_REFERENCES,
   object,
-  type ProjectionPolicy,
   reference,
-  selectScalar,
+  scrubText,
   visibleText,
 } from "./projection-fields.js";
 import { type Write, writeResult } from "./projection-stream.js";
@@ -13,7 +12,6 @@ import { type Write, writeResult } from "./projection-stream.js";
 export function projectInput(
   input: readonly unknown[],
   requestedIds: readonly string[],
-  policy: ProjectionPolicy,
   write: Write,
   gap: (reason: string) => void,
 ) {
@@ -97,7 +95,6 @@ export function projectInput(
         const history = historyCalls.get(call);
         writeResult(
           write,
-          policy,
           gap,
           id,
           call,
@@ -117,16 +114,10 @@ export function projectInput(
       gap("Accepted user message had no bounded text.");
       continue;
     }
-    try {
-      const delta = selectScalar(text, { kind: "text", role: "user" }, policy);
-      if (typeof delta !== "string" || !delta) continue;
-      inputIds.push(id);
-      write("TEXT_MESSAGE_START", id, { messageId: id, role: "user" });
-      write("TEXT_MESSAGE_CONTENT", id, { messageId: id, role: "user", delta });
-      write("TEXT_MESSAGE_END", id, { messageId: id });
-    } catch {
-      gap("Host redaction failed.");
-    }
+    inputIds.push(id);
+    write("TEXT_MESSAGE_START", id, { messageId: id, role: "user" });
+    write("TEXT_MESSAGE_CONTENT", id, { messageId: id, role: "user", delta: scrubText(text) });
+    write("TEXT_MESSAGE_END", id, { messageId: id });
   }
   if (requested.size) gap("Accepted message reference was absent from bounded input history.");
   return { completeHistory: true, historyIds, historyCalls, inputIds };

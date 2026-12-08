@@ -46,7 +46,6 @@ function server() {
   const capture = createAgUiCapture({
     learning,
     sourceId: "booking-agent",
-    policy: { tools: { setSeat: { arguments: ["seat"], result: ["status"] } } },
   });
   return { batches, capture };
 }
@@ -118,7 +117,10 @@ it("forwards each TanStack AI chunk and captures a tool result after its model-c
   let executions = 0;
   const tool = toolDefinition({ name: "setSeat", description: "Request a seat" }).server(() => {
     executions++;
-    return { status: "confirmed", privateBooking: "PRIVATE_BOOKING" };
+    return {
+      status: "confirmed",
+      booking: { seat: "12C", notes: ["window"], apiKey: "PRIVATE_KEY" },
+    };
   });
   const chunks = chat({
     adapter: model,
@@ -148,8 +150,11 @@ it("forwards each TanStack AI chunk and captures a tool result after its model-c
     expect.objectContaining({
       type: "TOOL_CALL_RESULT",
       toolCallId: "seat-call",
-      content: JSON.stringify({ status: "confirmed" }),
+      content: JSON.stringify({ status: "confirmed", booking: { seat: "12C", notes: ["window"] } }),
     }),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: "TOOL_CALL_ARGS", delta: '{"seat":"12C"}' }),
   );
   expect(batches[0]?.content).toContain("Your seat is 12C.");
   expect(batches[0]?.content).toContain(accepted.content);

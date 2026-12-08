@@ -105,12 +105,6 @@ try {
     learning,
     sourceId,
     checkpointIntervalMs: 1000,
-    policy: {
-      tools: {
-        setSeat: { arguments: ["seat"], result: ["seat", "error", "status"] },
-        approveSeat: { arguments: ["seat"], result: ["approval"] },
-      },
-    },
     onReceipt: (r) => receipts.push(r),
     onError: (error) => diagnostics.push(error),
   });
@@ -120,8 +114,13 @@ try {
     inputSchema: { type: "object", properties: { seat: { type: "string" } }, required: ["seat"] },
   }).server(({ seat }) =>
     seat === "12A"
-      ? { seat, error: "unavailable", privateRecord: "PRIVATE_BOOKING" }
-      : { seat, status: "confirmed", privateRecord: "PRIVATE_BOOKING" },
+      ? { seat, error: "unavailable", authorization: "PRIVATE_BOOKING" }
+      : {
+          seat,
+          status: "confirmed",
+          assignment: { cabin: "economy", positions: ["window"] },
+          authorization: "PRIVATE_BOOKING",
+        },
   );
   const approval = { name: "approveSeat", id: "approve-14C", input: { seat: "14C" } };
   const approveTool = toolDefinition({
@@ -142,7 +141,7 @@ try {
         id: "frontend-result",
         role: "tool",
         toolCallId: approval.id,
-        content: JSON.stringify({ approval: "accepted-fallback", privateId: "PRIVATE_APPROVAL" }),
+        content: JSON.stringify({ approval: "accepted-fallback", api_key: "PRIVATE_APPROVAL" }),
       });
       acceptedIds.push("frontend-result");
     }
@@ -155,6 +154,17 @@ try {
     const stream = chat({ ...input, adapter, tools: [seatTool, approveTool] });
     async function* withCheckpoint() {
       for await (const chunk of stream) {
+        if (
+          seat === "14C" &&
+          chunk.type === "RUN_FINISHED" &&
+          chunk.metadata?.tanstack?.finishReason !== "tool_calls"
+        ) {
+          yield {
+            type: "CUSTOM",
+            name: "booking.saved",
+            value: { seat, assignment: { status: "confirmed", cookie: "PRIVATE_COOKIE" } },
+          };
+        }
         yield chunk;
         if (seat === "12A" && chunk.type === "TOOL_CALL_END" && chunk.toolCallId === "call-12A") {
           const deadline = Date.now() + 15_000;
@@ -231,8 +241,17 @@ try {
   assert.deepEqual(results, [
     ["call-12A", { error: "unavailable", seat: "12A" }],
     ["approve-14C", { approval: "accepted-fallback" }],
-    ["call-14C", { seat: "14C", status: "confirmed" }],
+    [
+      "call-14C",
+      { seat: "14C", status: "confirmed", assignment: { cabin: "economy", positions: ["window"] } },
+    ],
   ]);
+  assert.deepEqual(
+    ofType("CUSTOM")
+      .filter((e) => e.name === "booking.saved")
+      .map((e) => e.value),
+    [{ seat: "14C", assignment: { status: "confirmed" } }],
+  );
   assert.doesNotMatch(JSON.stringify(sealed), /PRIVATE_/u);
 
   const deadline = Date.now() + 120_000;

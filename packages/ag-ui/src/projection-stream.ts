@@ -2,15 +2,13 @@ import {
   boundedReferences,
   type CallReference,
   type Fields,
-  jsonObject,
-  lookup,
   MAX_CHARS,
   MAX_REFERENCES,
   object,
-  type ProjectionPolicy,
+  parseJson,
   reference,
-  selectFields,
-  selectScalar,
+  scrubJson,
+  scrubText,
   visibleText,
 } from "./projection-fields.js";
 
@@ -30,7 +28,6 @@ const ownerFields = (owner: string) => (owner ? { subagentRunId: owner } : {});
 
 export function writeResult(
   write: Write,
-  policy: ProjectionPolicy,
   gap: Gap,
   messageId: string,
   toolCallId: string,
@@ -47,50 +44,47 @@ export function writeResult(
     ...(call?.owner && { toolCallSubagentRunId: call.owner }),
     ...ownerFields(owner),
   };
-  const fields = name && lookup(policy.tools, name)?.result;
-  if (name && fields) {
-    const input = jsonObject(visibleText(content));
-    let selected: ReturnType<typeof selectFields>;
-    try {
-      selected = selectFields(input, fields, "tool-result", name, policy);
-    } catch {
-      gap("Host redaction failed.");
-    }
-    if (selected) {
-      // The Learning reader recognizes a leading "error" key, even when its value is null.
+  const text = visibleText(content);
+  if (name && (text !== undefined || options.errored)) {
+    const parsed = text === undefined ? undefined : parseJson(text);
+    const cleaned = parsed === undefined ? scrubText(text ?? "") : scrubJson(parsed);
+    if (cleaned !== undefined) {
+      // The Learning reader recognizes a leading "error" key. Keep it only on failure.
       const failed =
         options.errored ||
-        (input && (Boolean(input.error) || input.ok === false || input.success === false));
-      const { error, ...rest } = selected;
-      const output = failed ? { error: error || true, ...rest } : rest;
-      if (Object.keys(output).length) {
-        if (options.fromHistory && call) {
-          // The worker indexes tool names from STARTs in the current evidence window.
-          // This names the earlier call for the result; it carries no args or new execution.
-          write("TOOL_CALL_START", messageId, {
-            name: "ag-ui.tool-reference",
-            contextOnly: true,
-            toolCallName: name,
-            toolCallId,
-            messageId,
-            ...ownerFields(call.owner),
-          });
-        }
-        write("TOOL_CALL_RESULT", messageId, {
-          ...refs,
-          role: "tool",
-          content: JSON.stringify(output),
-        });
-        return;
+        (object(parsed) &&
+          (Boolean(parsed.error) || parsed.ok === false || parsed.success === false));
+      let result: string;
+      if (object(cleaned)) {
+        const { error, ...rest } = cleaned;
+        result = JSON.stringify(failed ? { error: error || true, ...rest } : rest);
+      } else if (failed) {
+        result = JSON.stringify({ error: cleaned || true });
+      } else {
+        result =
+          parsed === undefined && typeof cleaned === "string" ? cleaned : JSON.stringify(cleaned);
       }
+      if (options.fromHistory && call) {
+        // The worker indexes tool names from START rows in the current evidence window.
+        write("TOOL_CALL_START", messageId, {
+          name: "ag-ui.tool-reference",
+          contextOnly: true,
+          toolCallName: name,
+          toolCallId,
+          messageId,
+          ...ownerFields(call.owner),
+        });
+      }
+      write("TOOL_CALL_RESULT", messageId, { ...refs, role: "tool", content: result });
+      return;
     }
   }
+  if (name) gap("Tool result was unavailable or exceeded the capture limit.");
   write("CUSTOM", messageId, { ...refs, name: "ag-ui.tool-result-omitted", value: { ...refs } });
 }
 
 export function createRunStream(
   write: Write,
-  policy: ProjectionPolicy,
   gap: Gap,
   historyIds: ReadonlySet<string>,
   historyCalls: ReadonlyMap<string, CallReference | undefined>,
@@ -114,19 +108,12 @@ export function createRunStream(
   // the complete bounded message on close so no fragment bypasses a redaction rule.
   function flushText(message: Message) {
     if (message.visible && message.text && !message.dropped) {
-      try {
-        const delta = selectScalar(message.text, { kind: "text", role: "assistant" }, policy);
-        if (typeof delta === "string" && delta) {
-          write("TEXT_MESSAGE_CONTENT", message.id, {
-            messageId: message.id,
-            role: "assistant",
-            delta,
-            ...ownerFields(message.owner),
-          });
-        }
-      } catch {
-        gap("Host redaction failed.");
-      }
+      write("TEXT_MESSAGE_CONTENT", message.id, {
+        messageId: message.id,
+        role: "assistant",
+        delta: scrubText(message.text),
+        ...ownerFields(message.owner),
+      });
     }
     message.text = "";
   }
@@ -140,20 +127,11 @@ export function createRunStream(
     } else {
       const refs = { toolCallId: entity.id, toolName: entity.name, ...flags };
       if (entity.args) {
-        const value = jsonObject(entity.args);
-        try {
-          const args = selectFields(
-            value,
-            lookup(policy.tools, entity.name)?.arguments,
-            "tool-argument",
-            entity.name,
-            policy,
-          );
-          if (args) write("TOOL_CALL_ARGS", entity.id, { ...refs, delta: JSON.stringify(args) });
-          if (!value) gap("Tool arguments were incomplete or malformed.");
-        } catch {
-          gap("Host redaction failed.");
-        }
+        const parsed = parseJson(entity.args);
+        const args = scrubJson(parsed);
+        if (args !== undefined)
+          write("TOOL_CALL_ARGS", entity.id, { ...refs, delta: JSON.stringify(args) });
+        else gap("Tool arguments were incomplete, malformed or exceeded the capture limit.");
       }
       write("TOOL_CALL_END", entity.id, refs);
       calls.delete(entity.id);
@@ -167,7 +145,7 @@ export function createRunStream(
       message.text += delta;
       return;
     }
-    // Credentials and host redaction rules may span fragments. Never split an unchecked
+    // Credentials may span fragments. Never split an unchecked
     // span at the limit and resume capturing a credential's tail.
     message.dropped = true;
     message.text = "";
@@ -240,7 +218,7 @@ export function createRunStream(
       id,
       name,
       owner,
-      args: lookup(policy.tools, name)?.arguments?.length ? "" : undefined,
+      args: "",
     };
     calls.set(id, call);
     const parentMessageId = reference(value.parentMessageId);
@@ -399,7 +377,6 @@ export function createRunStream(
         pending.delete(toolCallId);
         writeResult(
           write,
-          policy,
           gap,
           messageId,
           toolCallId,
@@ -415,26 +392,15 @@ export function createRunStream(
           !name ||
           name === "thread.message" ||
           name === "learning.evidence_gap" ||
-          name.startsWith("ag-ui.") ||
-          !lookup(policy.customEvents, name)
+          name.startsWith("ag-ui.")
         ) {
           omit();
           break;
         }
-        try {
-          const selected = selectFields(
-            value.value,
-            lookup(policy.customEvents, name),
-            "custom",
-            name,
-            policy,
-          );
-          if (selected)
-            write(type, name, { name, value: selected, ...ownerFields(owner) }, customIndex++);
-          else omit();
-        } catch {
-          gap("Host redaction failed.");
-        }
+        const data = scrubJson(value.value);
+        if (data !== undefined)
+          write(type, name, { name, value: data, ...ownerFields(owner) }, customIndex++);
+        else gap("Custom event value was unavailable or exceeded the capture limit.");
         break;
       }
       case "SUBAGENT_FINISHED":
