@@ -18,7 +18,7 @@ name: release / publish
 #     <next patch>-canary.<run>.g<sha> to npm with the `canary` tag. No PyPI, no tag, no release.
 #
 # WARNING: the trusted publisher records name this repository, this file and an environment:
-#   npm  (npmjs.com, each of the eight packages): workflow publish-release.yml, environment npm
+#   npm  (npmjs.com, each package): workflow publish-release.yml, environment npm
 #   PyPI (pypi.org, learning-sdk):               workflow publish-release.yml, environment pypi
 # Renaming this file or an environment breaks publishing until those records change too.
 
