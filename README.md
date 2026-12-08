@@ -147,4 +147,5 @@ import { exportAtif, ingestAtif } from "learning-sdk";
 - [Error codes](docs/ERROR-CODES.md)
 - [Server contract](docs/SERVER-CONTRACT.md)
 - [Internal glossary: end user vs. user](docs/internal/GLOSSARY.md)
+- [Releasing](docs/internal/RELEASING.md)
 - [v1 design plan](docs/plans/learning-sdk-v1-design.md)

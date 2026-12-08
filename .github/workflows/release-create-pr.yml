@@ -1,0 +1,142 @@
+name: release / create-pr
+# Step 1 of a release, the same process as CopilotKit/CopilotKit:
+#   1. Run this workflow by hand on main and pick the bump. It sets every package (the eight npm
+#      packages and the Python distribution) to the next version, adds a CHANGELOG.md section and
+#      opens a pull request from release/publish/v<version>.
+#   2. CI runs on that pull request. Edit the CHANGELOG.md section on the branch: it becomes the
+#      GitHub Release body.
+#   3. Merging the pull request runs "release / publish" (publish-release.yml).
+#
+# The pull request is opened with the devops-bot GitHub App token, because a pull request that
+# the workflow's GITHUB_TOKEN opens does not start CI.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump level
+        required: true
+        type: choice
+        options: [patch, minor, major]
+      dry_run:
+        description: Dry run (show the next version and notes, open no pull request)
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  create-release-pr:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check for an open release pull request
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const prs = await github.paginate(github.rest.pulls.list, { owner, repo, state: "open" });
+            const open = prs.filter((pr) => pr.head.ref.startsWith("release/publish/"));
+            if (open.length > 0) {
+              core.setFailed(
+                "An open release pull request already exists. Merge or close it first:\n" +
+                  open.map((pr) => `  - #${pr.number}: ${pr.title} (${pr.html_url})`).join("\n"),
+              );
+            }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
+        with:
+          version: '0.11.21'
+      - run: pnpm install --frozen-lockfile
+
+      - name: Prepare release
+        id: prepare
+        env:
+          BUMP: ${{ inputs.bump }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            node scripts/release/prepare-release.mjs --bump "$BUMP" --dry-run
+          else
+            node scripts/release/prepare-release.mjs --bump "$BUMP"
+            # The Python lockfile records the project's own version.
+            uv lock --project python
+          fi
+
+      - name: Mint devops-bot token
+        if: inputs.dry_run != true
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: 1108748
+          private-key: ${{ secrets.DEVOPS_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Create release pull request
+        if: inputs.dry_run != true
+        id: create_pr
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          branch: release/publish/v${{ steps.prepare.outputs.version }}
+          delete-branch: true
+          commit-message: "chore: release v${{ steps.prepare.outputs.version }}"
+          title: "chore: release v${{ steps.prepare.outputs.version }}"
+          labels: release
+          body: |
+            ## Release v${{ steps.prepare.outputs.version }}
+
+            **Bump:** `${{ inputs.bump }}`
+
+            This pull request sets every package to `${{ steps.prepare.outputs.version }}`:
+            `learning-sdk` and the seven `@learning-sdk/*` packages on npm, and `learning-sdk` on PyPI.
+
+            ### Before you merge
+
+            - [ ] CI is green.
+            - [ ] The version changes are correct.
+            - [ ] The `${{ steps.prepare.outputs.changelog_path }}` section is correct. The workflow
+                  drafted it from commit subjects. Edit it on this branch: it becomes the GitHub
+                  Release body.
+
+            ### When you merge
+
+            The `release / publish` workflow builds and checks the packages, publishes them to npm
+            and PyPI with trusted publishing, pushes the tag `v${{ steps.prepare.outputs.version }}`
+            and creates the GitHub Release.
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+          PR_URL: ${{ steps.create_pr.outputs.pull-request-url }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          {
+            echo "## Release v${VERSION}"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "Dry run: no pull request opened."
+            else
+              echo "Pull request: ${PR_URL}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
