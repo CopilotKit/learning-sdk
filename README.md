@@ -12,7 +12,7 @@
 <a href="https://pypi.org/project/learning-sdk/"><img src="https://img.shields.io/pypi/v/learning-sdk?logo=pypi&label=pypi&logoColor=white&labelColor=232332&color=785E9F" alt="PyPI version"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-785E9F?labelColor=232332" alt="License: MIT"></a>
 
-<a href="https://go.copilotkit.ai/learning-early-access-signup"><img src=".github/assets/early-access.svg" alt="Now in early access. Request access" width="255"></a>
+<a href="https://intelligence.copilotkit.ai/?early_access=automatic_learning"><img src=".github/assets/early-access.svg" alt="Now in early access. Request access" width="278"></a>
 
 <br>
 
@@ -36,7 +36,7 @@ For almost any task you want an agent to do, someone already does it by hand eve
 
 ## Quickstart
 
-Get a Project API key through [early access](https://go.copilotkit.ai/learning-early-access-signup), then install the SDK:
+Get a Project API key through [early access](https://intelligence.copilotkit.ai/?early_access=automatic_learning), then install the SDK:
 
 ```sh
 npm install learning-sdk
