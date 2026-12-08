@@ -6,6 +6,8 @@ import {
   assertVersionsAgree,
   bumpVersion,
   changelogSection,
+  compareVersions,
+  isReleasePush,
   isStable,
   NPM_PACKAGES,
   pythonVersion,
@@ -30,6 +32,32 @@ describe("isStable", () => {
   it("accepts X.Y.Z only", () => {
     expect(isStable("1.2.3")).toBe(true);
     expect(isStable("1.2.4-canary.7.g1a2b3c4")).toBe(false);
+  });
+});
+
+describe("isReleasePush", () => {
+  const notes = "# Changelog\n\n## 0.2.0\n\n- New.\n\n## 0.1.0\n\n- First.\n";
+
+  it("compares versions by number, not by text", () => {
+    expect(compareVersions("0.10.0", "0.9.0")).toBeGreaterThan(0);
+    expect(compareVersions("1.0.0", "1.0.0")).toBe(0);
+    expect(compareVersions("0.1.9", "0.2.0")).toBeLessThan(0);
+  });
+
+  it("releases a raised stable version that has a changelog section", () => {
+    expect(isReleasePush("0.1.0", "0.2.0", notes)).toBe(true);
+    expect(isReleasePush("0.0.0", "0.1.0", notes)).toBe(true);
+  });
+
+  it("does not release a reset, a revert, an unchanged version or a prerelease", () => {
+    expect(isReleasePush("0.1.0", "0.0.0", notes)).toBe(false);
+    expect(isReleasePush("0.2.0", "0.1.0", notes)).toBe(false);
+    expect(isReleasePush("0.2.0", "0.2.0", notes)).toBe(false);
+    expect(isReleasePush("0.1.0", "0.2.0-canary.1", notes)).toBe(false);
+  });
+
+  it("does not release a version without notes", () => {
+    expect(isReleasePush("0.2.0", "0.3.0", notes)).toBe(false);
   });
 });
 

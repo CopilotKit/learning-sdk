@@ -19,7 +19,11 @@ Between releases, write notes under `## Unreleased` in `CHANGELOG.md`.
 4. When CI is green, merge the pull request.
 5. The merge changes the version on `main`, which runs **release / publish**. It checks and packs the packages, publishes them to npm and PyPI, then creates the tag `vX.Y.Z` and the GitHub Release.
 
+Only a push that raises the version to a stable `X.Y.Z` with a `CHANGELOG.md` section publishes. A revert, a reset or a canary version on `main` does not.
+
 If step 5 fails, fix the cause on `main`. Then run **release / publish** on `main` with `mode: stable` and `dry_run` off. The retry builds the release commit (the last commit that changed the version), not the newest commit on `main`. It skips every file that the registries already have.
+
+The retry takes `scripts/release` and the workflow from `main`, so a fix to them takes effect. It builds and tests the packages from the release commit, so a fix to package code or tests needs a new patch release instead.
 
 The first release is 0.1.0: the repository starts at 0.0.0, so run step 1 with `minor`.
 

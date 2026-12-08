@@ -39,6 +39,26 @@ export function isStable(version) {
   return STABLE.test(version);
 }
 
+// Compares two stable versions: negative, zero or positive.
+export function compareVersions(a, b) {
+  const [x, y] = [a, b].map((v) => {
+    const match = STABLE.exec(v);
+    if (!match) throw new Error(`"${v}" is not a stable X.Y.Z version.`);
+    return match.slice(1).map(Number);
+  });
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
+
+// Whether a push that moves the version from `before` to `after` is a release: the new version is
+// stable, above 0.0.0, higher than before, and CHANGELOG.md has its section. A revert, a reset or
+// a prerelease string on main is not a release.
+export function isReleasePush(before, after, changelog) {
+  if (!isStable(after) || after === "0.0.0") return false;
+  if (isStable(before) && compareVersions(after, before) <= 0) return false;
+  return changelogSection(changelog, after) !== null;
+}
+
 export function readJson(path) {
   return JSON.parse(readFileSync(join(ROOT, path), "utf8"));
 }

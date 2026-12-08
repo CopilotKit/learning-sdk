@@ -6,6 +6,8 @@ export const PYPROJECT: string;
 export const CHANGELOG: string;
 export function bumpVersion(version: string, bump: string): string;
 export function isStable(version: string): boolean;
+export function compareVersions(a: string, b: string): number;
+export function isReleasePush(before: string, after: string, changelog: string): boolean;
 // biome-ignore lint/suspicious/noExplicitAny: a parsed JSON manifest.
 export function readJson(path: string): any;
 export function currentVersion(): string;

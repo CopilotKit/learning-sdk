@@ -3,12 +3,16 @@ name: release / publish
 # publishing: no npm or PyPI token exists anywhere.
 #
 # Triggers:
-#   - push to main that changes the version in package.json: merging the release pull request
+#   - push to main that raises the version in package.json: merging the release pull request
 #     from "release / create-pr" publishes X.Y.Z to npm (tag `latest`) and PyPI, then creates the
 #     tag vX.Y.Z and the GitHub Release. This is the normal flow. It runs on the push, not on the
 #     closed pull request, so the run's ref is main and it builds the commit that landed there.
+#     Only a stable version above 0.0.0, higher than before, with a CHANGELOG.md section counts
+#     (scripts/release/plan.mjs). A revert, a reset or a prerelease string does not publish.
 #   - workflow_dispatch, mode=stable, from main: retries a failed release. It builds and tags the
 #     release commit (the last commit on main that changed the version), not main's newest commit.
+#     The release scripts (scripts/release) come from the run's own commit, so a fix to them on
+#     main takes effect. A fix to package code or tests needs a new patch release instead.
 #     Every step skips what the registries already have, so a retry is safe.
 #   - workflow_dispatch, mode=prerelease: a canary from any branch. Publishes
 #     <next patch>-canary.<run>.g<sha> to npm with the `canary` tag. No PyPI, no tag, no release.
@@ -35,8 +39,10 @@ on:
         default: true
         type: boolean
 
+# A push gets its own group, so a dependency change to package.json cannot cancel a waiting
+# release. Stable dispatches queue together. Canaries queue per branch.
 concurrency:
-  group: release-publish-${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'prerelease' && github.ref || 'stable' }}
+  group: release-publish-${{ github.event_name == 'push' && github.sha || (inputs.mode == 'prerelease' && github.ref || 'stable') }}
   cancel-in-progress: false
 
 permissions:
@@ -72,13 +78,18 @@ jobs:
           version() { git show "$1:package.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))'; }
           if [ "$EVENT" = "push" ]; then
             MODE=stable DRY_RUN=false SOURCE="$GITHUB_SHA"
-            # A push releases only when it changes the version. A new branch or a force push can
-            # leave no usable "before" commit: then compare with the parent.
+            # A force push can leave no usable "before" commit: then compare with the parent.
             if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then BEFORE="${GITHUB_SHA}^"; fi
-            if [ "$(version "$BEFORE")" = "$(version "$GITHUB_SHA")" ]; then RELEASE=false; else RELEASE=true; fi
+            RELEASE=$(node scripts/release/plan.mjs "$BEFORE" "$GITHUB_SHA")
           elif [ "$INPUT_MODE" = "stable" ]; then
             MODE=stable DRY_RUN="$INPUT_DRY_RUN" RELEASE=true
-            SOURCE=$(git log -1 --format=%H -G '"version":' "$GITHUB_SHA" -- package.json)
+            # First-parent history, with merge commits compared to their first parent: a release
+            # pull request merged with a merge commit resolves to that merge commit on main.
+            SOURCE=$(git log -1 --format=%H --first-parent --diff-merges=first-parent -G '"version":' "$GITHUB_SHA" -- package.json)
+            if [ "$(version "$SOURCE")" = "0.0.0" ]; then
+              echo "::error::Nothing to retry: main has not released a version yet."
+              exit 1
+            fi
           else
             MODE=prerelease DRY_RUN="$INPUT_DRY_RUN" RELEASE=true SOURCE="$GITHUB_SHA"
           fi
@@ -107,7 +118,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.plan.outputs.source_sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Use the release scripts of this run's commit
+        run: git checkout "$GITHUB_SHA" -- scripts/release
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -166,7 +180,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.build.outputs.source_sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Use the release scripts of this run's commit
+        run: git checkout "$GITHUB_SHA" -- scripts/release
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 24
@@ -242,7 +259,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.build.outputs.source_sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Use the release scripts of this run's commit
+        run: git checkout "$GITHUB_SHA" -- scripts/release
       - name: Read the release notes from CHANGELOG.md
         env:
           VERSION: ${{ needs.build.outputs.version }}
@@ -267,10 +287,12 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   notify:
-    needs: [build, publish-npm, publish-python, github-release]
+    needs: [plan, build, publish-npm, publish-python, github-release]
+    # A failed plan on a push may be a failed release. Otherwise only stable, real releases notify.
     if: >-
-      always() && needs.build.result != 'skipped' &&
-      needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true'
+      always() && (needs.plan.result == 'failure' ||
+        (needs.build.result != 'skipped' &&
+          needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
