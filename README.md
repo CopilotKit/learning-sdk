@@ -1,42 +1,54 @@
 <p align="center">
-  <img src=".github/assets/learning-mark.svg" alt="Learning logo" width="140">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/learning-mark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/learning-mark-light.svg">
+    <img src=".github/assets/learning-mark-light.svg" alt="Learning logo" width="140">
+  </picture>
 </p>
 
 <h1 align="center">Learning SDK</h1>
 
 <p align="center">
-  Capture what your users do, submit evidence from your server,<br>
-  and read what CopilotKit Learning finds.
+  <b>Teach your agents from what your users already do.</b>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/learning-sdk"><img src="https://img.shields.io/npm/v/learning-sdk?logo=npm&label=npm" alt="npm version"></a>
+  <a href="https://pypi.org/project/learning-sdk/"><img src="https://img.shields.io/pypi/v/learning-sdk?logo=pypi&logoColor=white&label=pypi" alt="PyPI version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
 </p>
 
 <p align="center">
   <a href="#quickstart">Quickstart</a> ·
-  <a href="#packages">Packages</a> ·
-  <a href="python/README.md">Python</a> ·
-  <a href="docs/ERROR-CODES.md">Error codes</a> ·
-  <a href="docs/SERVER-CONTRACT.md">Server contract</a>
+  <a href="https://go.copilotkit.ai/learning-early-access-signup">Early Access</a> ·
+  <a href="#packages">Packages</a>
 </p>
 
----
+> [!NOTE]
+> Learning is in early access. The SDK needs a Project API key, and keys are only available to early-access teams for now. [Request early access](https://go.copilotkit.ai/learning-early-access-signup).
 
-The Learning SDK connects your product to CopilotKit Learning in three steps:
+**The Learning SDK records how people really use your product and turns it into Workflows, Insights and Skills your agents can use.**
+
+For almost any task you want an agent to do, someone already does it by hand every day. Agent evals and learning have only looked at one side: the agent's own runs. The Learning SDK records the other side. It captures what each signed-in user does in your product as a Trajectory, and takes evidence from your server, such as agent transcripts. Learning reads both and returns Workflows, Insights and Skills. Every Trajectory also exports as ATIF, so the data stays yours to use in evals or fine-tuning.
+
+## How it works
 
 1. **Capture.** Record what each signed-in user does in the browser as a Trajectory.
 2. **Submit.** Send evidence from your server, such as agent transcripts.
 3. **Read.** Get back what Learning found: Workflows, Insights, Skills, the Project Graph and Trajectories.
 
-## Install
+## Quickstart
+
+You need a Project API key, which comes with [early access](https://go.copilotkit.ai/learning-early-access-signup).
 
 ```sh
 npm install learning-sdk    # TypeScript: server SDK, browser capture, ATIF codec
 pip install learning-sdk    # Python: server SDK, sync and async
 ```
 
-## Quickstart
-
 Identity never comes from the browser. Your server mints a capture token for the user of its verified session, and the browser connects with it.
 
-**1. Create the SDK on your server.** With managed Intelligence, a Project API key is all it needs.
+**1. Create the SDK on your server.** A Project API key is all it needs.
 
 ```ts
 import { createLearningSdk } from "learning-sdk";
@@ -128,58 +140,14 @@ await learning.users.erase(session.user.id);
 | [`@learning-sdk/core`](packages/core) | `LearningError` and the page types the others share. |
 | [`learning-sdk` on PyPI](python) | The server SDK for Python, sync and async. |
 
-## Reference
-
-Every failure is one `LearningError` with a typed `code`. See [Error codes](docs/ERROR-CODES.md).
-
-### Methods
-
-| Group | Methods |
-| --- | --- |
-| `capture` | `createToken` |
-| `evidence` | `submit`, `listRevisions`, `getRevision`, `listRanges`, `listEvents`, `getEvent` |
-| `sources` | `list`, `get`, `setAccess` |
-| `users` | `erase` |
-| `workflows` | `list`, `get`, `listOccurrences`, `listCitations`, `getMetrics` |
-| `insights` | `list` |
-| `skills` | `get`, `getCheckpoint` |
-| `graph` | `list` |
-| `trajectories` | `list`, `get`, `listEvents`, `getAtif` |
-
-### Configuration
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `apiKey` | | A Project API key. The SDK looks up its organization and Project once. |
-| `accessToken` | | Instead of `apiKey`: a token for an Intelligence account, or a function that returns one. Needs `organizationId` and `projectId`. Cannot mint capture tokens. |
-| `organizationId`, `projectId` | looked up | The Project. Optional with `apiKey`. |
-| `apiUrl` | `https://api.intelligence.copilotkit.ai` | Self-hosted Intelligence. |
-| `wsUrl` | `wss://realtime.intelligence.copilotkit.ai` | Self-hosted realtime gateway. Set it with `apiUrl`. |
-| `timeoutMs` | `15000` | Per request. |
-| `fetch` | `globalThis.fetch` | |
-
-### How capture behaves
-
-
-- `log()` never throws. It returns `false` for an invalid event, and reports why to `onError`.
-- While the connection is down, events wait in an outbox of up to 100 events or 256 KiB. Past that, the oldest are dropped and `onError` gets `EVENTS_DROPPED` once.
-- The capture reconnects on its own, without limit, after 1, 2, 4, 8 and then 10 seconds. Each reconnect calls your token function with the previous token.
-- When a Trajectory has closed, your server's `createToken({ resume })` starts a new one, and the capture continues there.
-- A string token connects once. Use it only for a short-lived page; a reconnect then fails with `TOKEN_EXPIRED`.
-
-### ATIF
-
-```ts
-import { exportAtif, ingestAtif } from "learning-sdk";
-```
-
-`ingestAtif` and `exportAtif` read and write ATIF v1.8 documents, bundles and archives. Invalid input raises `INVALID_ATIF`.
-
 ## Documentation
 
-- [Python SDK](python/README.md)
+There is no documentation site yet. Until there is, the reference lives in this repository:
+
+- [Reference](docs/REFERENCE.md): every method, the configuration options, how capture behaves, and ATIF
 - [Error codes](docs/ERROR-CODES.md)
 - [Server contract](docs/SERVER-CONTRACT.md)
+- [Python SDK](python/README.md)
 
 ## Contributing
 
