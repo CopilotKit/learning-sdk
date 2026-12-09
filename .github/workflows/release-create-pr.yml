@@ -90,6 +90,8 @@ jobs:
         with:
           app-id: 1108748
           private-key: ${{ secrets.DEVOPS_BOT_PRIVATE_KEY }}
+          # The token works only on this repository, with only these two permissions.
+          repositories: learning-sdk
           permission-contents: write
           permission-pull-requests: write
 
