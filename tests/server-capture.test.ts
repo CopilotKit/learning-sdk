@@ -42,6 +42,78 @@ it("mints a token with a server-generated Trajectory and the gateway endpoint in
   expect(minted.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 30_000);
 });
 
+it("binds a setup test on the server and rotates when the test changes", async () => {
+  const { fetch, calls } = intelligence();
+  const learning = createLearningSdk({ apiKey: "key", fetch });
+  const setupTestId = crypto.randomUUID();
+  const otherTestId = crypto.randomUUID();
+  const userId = "test-user";
+  const ordinary = await learning.capture.createToken({ userId });
+  const test = await learning.capture.createToken({ userId, setupTestId, resume: ordinary.token });
+  const continued = await learning.capture.createToken({ userId, setupTestId, resume: test.token });
+  const other = await learning.capture.createToken({
+    userId,
+    setupTestId: otherTestId,
+    resume: test.token,
+  });
+  const after = await learning.capture.createToken({ userId, resume: test.token });
+  expect(test.trajectoryId).not.toBe(ordinary.trajectoryId);
+  expect(continued.trajectoryId).toBe(test.trajectoryId);
+  expect(other.trajectoryId).not.toBe(test.trajectoryId);
+  expect(after.trajectoryId).not.toBe(test.trajectoryId);
+  expect(calls.map((call) => (call.body as { setupTestId?: string }).setupTestId)).toEqual([
+    undefined,
+    setupTestId,
+    setupTestId,
+    otherTestId,
+    undefined,
+  ]);
+  expect(JSON.stringify(decodeCaptureToken(test.token))).not.toContain(setupTestId);
+  await expect(learning.capture.createToken({ userId, setupTestId: "typo" })).rejects.toMatchObject(
+    { code: "INVALID_ARGUMENT" },
+  );
+  expect(calls).toHaveLength(5);
+});
+
+it("registers the saved result for the same signed test user and returns its event", async () => {
+  const proofId = crypto.randomUUID();
+  const { fetch, calls } = fakeIntelligence({
+    "POST /api/trajectories/join": (call) =>
+      Response.json({
+        trajectoryId: (call.body as { trajectoryId: string }).trajectoryId,
+        joinToken: "join",
+      }),
+    "POST /api/trajectories/setup-events": () => Response.json({ proofId }, { status: 201 }),
+  });
+  const learning = createLearningSdk({ apiKey: "key", fetch });
+  const userId = "support-tester";
+  const ordinary = await learning.capture.createToken({ userId });
+  const saved = await learning.capture.createToken({ userId, setupTestId: crypto.randomUUID() });
+  const outcome = {
+    userId,
+    captureToken: saved.token,
+    eventName: "ticket.assigned",
+    fields: { ticketId: "R-3" },
+  };
+  await expect(
+    learning.capture.createSetupOutcome({ ...outcome, userId: "other" }),
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(
+    learning.capture.createSetupOutcome({ ...outcome, captureToken: ordinary.token }),
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(learning.capture.createSetupOutcome(outcome)).resolves.toEqual({
+    eventName: "ticket.assigned",
+    value: { ticketId: "R-3", learningSetupProofId: proofId },
+  });
+  expect(calls).toHaveLength(3);
+  expect(calls.at(-1)?.body).toEqual({
+    trajectoryId: saved.trajectoryId,
+    endUserId: userId,
+    eventName: "ticket.assigned",
+    fields: { ticketId: "R-3" },
+  });
+});
+
 it("uses a self-hosted gateway URL", async () => {
   const { fetch } = intelligence();
   const learning = createLearningSdk({

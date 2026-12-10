@@ -84,6 +84,15 @@ capture.log("reservation.changed", { change: "seat" });
 
 The Trajectory closes when the user leaves. To close it sooner, call `capture.end()`.
 
+If Desktop gave you a first-event setup ID, pass it as `setupTestId` to
+`capture.createToken` for the intended test user's verified server session. Read it from server
+configuration and never accept it from the browser. After the app saves the action, call
+`learning.capture.createSetupOutcome({ userId, captureToken, eventName, fields })` on your server.
+Get the user from the verified session. The browser can send its current capture token, but the
+server must read the safe fields from its saved result. Return the SDK response to the browser
+and call `capture.log(outcome.eventName, outcome.value)`. Desktop checks the saved event against
+the server outcome and the SDK-issued Trajectory. Remove the setup ID after the test.
+
 Is your server in Python? Use the [Python SDK](python/README.md) for the first two steps.
 
 ### React, Vue and Angular
