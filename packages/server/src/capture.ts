@@ -4,15 +4,22 @@ import {
   createCaptureTokenSigner,
   record,
   refusal,
+  toBase64Url,
 } from "@learning-sdk/core/internal";
 import type { Context } from "./context.js";
-import type { CaptureToken, CaptureTokenRequest } from "./types.js";
+import type {
+  CaptureSetupOutcome,
+  CaptureSetupOutcomeRequest,
+  CaptureToken,
+  CaptureTokenRequest,
+} from "./types.js";
 import { invalidArgument } from "./validate.js";
 
 /** Intelligence keeps an unused join token for 30 seconds. */
 const JOIN_TOKEN_TTL_MS = 30_000;
 /** A token older than this never resumes: a new Trajectory starts. */
 const MAX_RESUME_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const setupTestIdSchema = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 export function captureResource(context: Context) {
   const signer =
@@ -26,6 +33,7 @@ export function captureResource(context: Context) {
       body: JSON.stringify({
         trajectoryId,
         endUserId: request.userId,
+        ...(request.setupTestId === undefined ? {} : { setupTestId: request.setupTestId }),
         ...(request.userName === undefined ? {} : { appUserName: request.userName }),
         ...(request.learningSpaceIds === undefined
           ? {}
@@ -46,6 +54,66 @@ export function captureResource(context: Context) {
   }
 
   return {
+    /**
+     * Register the exact outcome after your app records the action. Call this in the
+     * authenticated server handler using its saved result, then give the returned
+     * eventName and value to capture.log() in the browser.
+     */
+    async createSetupOutcome(request: CaptureSetupOutcomeRequest): Promise<CaptureSetupOutcome> {
+      if (!signer)
+        throw new LearningError("FORBIDDEN", { detail: "Setup outcomes need a Project key." });
+      if (
+        !record(request) ||
+        typeof request.userId !== "string" ||
+        !request.userId.trim() ||
+        typeof request.eventName !== "string" ||
+        request.eventName.length > 200 ||
+        !/^[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+$/u.test(request.eventName) ||
+        !record(request.fields) ||
+        Object.keys(request.fields).length > 20 ||
+        Object.hasOwn(request.fields, "seq") ||
+        Object.hasOwn(request.fields, "learningSetupProofId") ||
+        Object.entries(request.fields).some(
+          ([key, value]) =>
+            !key.length ||
+            key.length > 64 ||
+            (typeof value === "string"
+              ? value.length > 120
+              : value !== null && typeof value !== "boolean" && !Number.isFinite(value)),
+        )
+      )
+        throw invalidArgument("Use the test event name and up to 20 safe scalar outcome fields.");
+      const payload = await signer.verify(request.captureToken, request.userId);
+      if (!payload?.setupTestDigest)
+        throw new LearningError("FORBIDDEN", {
+          detail: "Use the signed capture token for this test user.",
+        });
+      const fields = { ...request.fields };
+      const reply = await context.http.send({
+        method: "POST",
+        path: "/api/trajectories/setup-events",
+        body: JSON.stringify({
+          trajectoryId: payload.trajectoryId,
+          endUserId: request.userId,
+          eventName: request.eventName,
+          fields,
+        }),
+        signal: request.signal,
+      });
+      if (!reply.ok) throw refusal(reply);
+      if (
+        !record(reply.data) ||
+        typeof reply.data.proofId !== "string" ||
+        !setupTestIdSchema.test(reply.data.proofId)
+      )
+        throw new LearningError("INVALID_RESPONSE", {
+          detail: "The setup outcome reply is invalid.",
+        });
+      return {
+        eventName: request.eventName,
+        value: { ...fields, learningSetupProofId: reply.data.proofId },
+      };
+    },
     /**
      * Mint a capture token for one of your app's users. Call it from server code with the user
      * from your verified session, and hand the token to `createCapture` in the browser. The
@@ -68,12 +136,26 @@ export function captureResource(context: Context) {
       )
         throw invalidArgument("learningSpaceIds must be a list of IDs.");
 
+      const testId = request.setupTestId;
+      if (testId !== undefined && (typeof testId !== "string" || !setupTestIdSchema.test(testId)))
+        throw invalidArgument("setupTestId must be the UUID from Desktop setup.");
+      const setupTestDigest =
+        testId === undefined
+          ? undefined
+          : toBase64Url(
+              new Uint8Array(
+                await crypto.subtle.digest("SHA-256", new TextEncoder().encode(testId)),
+              ),
+            );
       const now = Date.now();
       const previous =
         typeof request.resume === "string"
           ? await signer.verify(request.resume, request.userId)
           : undefined;
-      const resumable = previous !== undefined && now - previous.issuedAt < MAX_RESUME_AGE_MS;
+      const resumable =
+        previous !== undefined &&
+        previous.setupTestDigest === setupTestDigest &&
+        now - previous.issuedAt < MAX_RESUME_AGE_MS;
 
       let trajectoryId = resumable ? previous.trajectoryId : crypto.randomUUID();
       let joinToken: string;
@@ -95,6 +177,7 @@ export function captureResource(context: Context) {
         joinToken,
         socketUrl: context.socketUrl,
         trajectoryId,
+        ...(setupTestDigest === undefined ? {} : { setupTestDigest }),
         user: await signer.userDigest(request.userId),
         issuedAt: resumable ? previous.issuedAt : now,
         expiresAt: now + JOIN_TOKEN_TTL_MS,
