@@ -12,6 +12,11 @@ export interface CaptureTokenRequest {
   /** Learning Spaces to add the Trajectory to. */
   learningSpaceIds?: string[];
   /**
+   * The Desktop setup test ID, from server configuration for one approved test session.
+   * Set it only for the intended signed-in tester. Leave it unset for ordinary capture.
+   */
+  setupTestId?: string;
+  /**
    * The token the browser used before, if any. When it is a token this server minted for the
    * same user and its Trajectory is still open, the new token continues that Trajectory.
    * Anything else is ignored and a new Trajectory starts.
@@ -26,6 +31,24 @@ export interface CaptureToken {
   trajectoryId: string;
   /** The browser must connect before this time. Later reconnects call your token function. */
   expiresAt: Date;
+}
+
+export type CaptureSetupFields = Record<string, string | number | boolean | null>;
+
+export interface CaptureSetupOutcomeRequest {
+  /** The user from your verified app server session. */
+  userId: string;
+  /** The test capture token minted for this user by your server. */
+  captureToken: string;
+  eventName: string;
+  /** Safe identifying fields read from the saved business result. */
+  fields: CaptureSetupFields;
+  signal?: AbortSignal;
+}
+
+export interface CaptureSetupOutcome {
+  eventName: string;
+  value: CaptureSetupFields & { learningSetupProofId: string };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -13,6 +13,8 @@ export interface CaptureTokenPayload {
   /** The gateway's browser socket endpoint, for example wss://realtime.example/client. */
   socketUrl: string;
   trajectoryId: string;
+  /** Binds a resume token to the same setup test without passing the test ID to the browser. */
+  setupTestDigest?: string;
   /** A keyed digest of the user ID, so a token cannot resume another user's Trajectory. */
   user: string;
   /** Milliseconds since the epoch. */
@@ -61,6 +63,9 @@ export function decodeCaptureToken(token: unknown): CaptureTokenPayload {
     serverEndpoint(parsed.socketUrl, "wss:") === undefined ||
     typeof parsed.trajectoryId !== "string" ||
     !/^[\x21-\x7e]{1,128}$/u.test(parsed.trajectoryId) ||
+    (parsed.setupTestDigest !== undefined &&
+      (typeof parsed.setupTestDigest !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/u.test(parsed.setupTestDigest))) ||
     typeof parsed.user !== "string" ||
     !Number.isSafeInteger(parsed.issuedAt) ||
     !Number.isSafeInteger(parsed.expiresAt)
