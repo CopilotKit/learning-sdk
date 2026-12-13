@@ -219,11 +219,11 @@ function runCapture(
         const token = await nextToken();
         if (isClosed()) return;
         const grant = decodeCaptureToken(token);
-        if (managed && user !== undefined && grant.user !== user) {
+        if (user !== undefined && grant.user !== user) {
           held = undefined;
           outbox.drain();
           reportingDrops = false;
-          managed.onUserChanged();
+          managed?.onUserChanged();
         }
         user = grant.user;
         if (trajectoryId !== undefined && grant.trajectoryId !== trajectoryId)

@@ -70,7 +70,7 @@ export async function POST(request: Request) {
 
 The Project key determines where Intelligence records the Trajectory. Once your organization enables Learning, Intelligence can use Trajectories that close in that Project during the active period. Withdrawing source access or erasing the app user’s data blocks that evidence.
 
-Start capture once in the browser, for example in your root layout.
+Start capture once per signed-in session. Call `capture.end()` before signing out or switching accounts. Start a fresh capture after sign-in.
 
 ```ts
 import { createCapture } from "learning-sdk/browser";
@@ -111,14 +111,14 @@ import { LearningProvider } from "@learning-sdk/react";
 function AppRoot() {
   const { user } = useAuth();
   return (
-    <LearningProvider captureWhen={user}>
+    <LearningProvider key={user?.id} captureWhen={user}>
       <AppRoutes />
     </LearningProvider>
   );
 }
 ```
 
-Capture runs while `captureWhen` is truthy. To log your own events, use `useLearningLog()`:
+Capture runs while `captureWhen` is truthy. The key starts a fresh session when the account changes. To log your own events, use `useLearningLog()`:
 
 ```ts
 const log = useLearningLog();

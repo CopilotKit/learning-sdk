@@ -18,6 +18,7 @@ export const appConfig: ApplicationConfig = {
 ```
 
 A truthy `captureWhen` value enables capture. A falsy value stops it.
+If users can switch accounts, let capture stop before starting the next session.
 The server gets the user's identity from the verified auth session.
 
 Get a custom-event logger through Angular dependency injection.

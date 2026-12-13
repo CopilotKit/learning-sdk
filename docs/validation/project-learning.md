@@ -15,9 +15,9 @@ Checked on 2026-12-13. Both server SDKs cover the 20 operations added by the Pro
 
 These counts describe API coverage. The tests exercise behavior within each group.
 
-The [TypeScript capture tests](../../tests/server-capture.test.ts) and [Python capture tests](../../python/tests/test_capture.py) assert the exact Project-key join request, signed token payload and shared signature vector. They exercise resuming as the same app user, rejection of another user's or another key's token, and rotation across setup tests. The [async Python capture test](../../python/tests/test_async.py) checks that it sends the same join request on reconnect. These tests use controlled HTTP replies.
+The [TypeScript capture tests](../../tests/server-capture.test.ts) and [Python capture tests](../../python/tests/test_capture.py) assert the exact Project-key join request, signed token payload and shared signature vector. They exercise resuming as the same app user, rejection of another user's or another key's token, and rotation across setup tests. The [browser reconnect tests](../../tests/browser-capture.test.ts) use signed tokens and a test socket to check same-user retries and ensure queued events never cross a change of user. The [async Python capture test](../../python/tests/test_async.py) checks that it sends the same join request on reconnect. These tests use controlled HTTP replies.
 
-For the Project-key capture update, lint and type checking passed, followed by 213 TypeScript tests, seven package checks and three Chromium framework journeys. The clean-consumer check packed all nine npm packages, built the Python source distribution and wheel, and passed all 62 wheel tests on both Python 3.10 and 3.14. Strict mypy for Python 3.10 passed across 14 source files.
+For the Project-key capture update, lint and type checking passed, followed by 214 TypeScript tests, seven package checks and three Chromium framework journeys. The clean-consumer check packed all nine npm packages, built the Python source distribution and wheel, and passed all 62 wheel tests on both Python 3.10 and 3.14. Strict mypy for Python 3.10 passed across 14 source files.
 
 ## Local service observations
 
