@@ -88,7 +88,9 @@ class DeliveryTests(unittest.TestCase):
 
         fake = Fake({f"GET {RUNTIME}": runtime})
         with fake.sync(api_key="project") as client:
-            downloaded = client.runtime.download_skill_bundle("checkout:public")
+            downloaded = client.runtime.download_skill_bundle(
+                destination_id="checkout:public"
+            )
             self.assertEqual(downloaded.bytes, ZIP)
             self.assertEqual(downloaded.release_id, RELEASE_ID)
             self.assertEqual(downloaded.registry_revision, REVISION)
@@ -424,7 +426,7 @@ class AsyncDeliveryTests(unittest.IsolatedAsyncioTestCase):
             ):
                 with self.assertRaises(LearningError) as proof:
                     await client.runtime.download_skill_bundle(
-                        "checkout:public", if_none_match=validator
+                        destination_id="checkout:public", if_none_match=validator
                     )
                 self.assertEqual(
                     (proof.exception.code, proof.exception.status),

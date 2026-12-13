@@ -437,6 +437,11 @@ class AsyncProjectTest(unittest.IsolatedAsyncioTestCase):
             saved = await sdk.skills.save(draft, {"SKILL.md": "new"}, idempotency_key="edit")
             self.assertEqual(saved.version, 4)
             self.assertEqual(draft.files, files)
+            with self.assertRaises(LearningError) as large:
+                await sdk.skills.save(draft, {"SKILL.md": "é" * 51200}, idempotency_key="large")
+            self.assertEqual(large.exception.code, "INVALID_ARGUMENT")
+            self.assertFalse(large.exception.retryable)
+            self.assertEqual(len(fake.calls), 2)
             self.assertEqual(body(fake.calls[-1]), {"files": {**files, "SKILL.md": "new"}})
             self.assertEqual(fake.calls[-1].headers["if-match"], '"3"')
 

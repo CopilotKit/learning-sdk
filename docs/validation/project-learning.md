@@ -23,6 +23,8 @@ Three scenarios passed against the Project Learning service at revision `2173e2b
 2. **Learn and deliver.** An identical AG-UI batch replay returned the original receipt. A changed body under the same ID conflicted. Both clients read two events across pages and found one completed Workflow attempt, also visible through its Eval criterion. Replaying a correction kept one attempt. A reviewed publication and pin served version 1 while a later edit, Undo and Restore produced drafts 2, 3 and 4. Both clients read the pinned ZIP and got 304 on a matching conditional download. Another Project received 404.
 3. **Inspect a Recording.** Both clients listed operations and Recordings and verified the downloaded frame against the original bytes. After withdrawal the Recording disappeared and the previous frame returned 404. A Project key could not read the Recording.
 
+A separate request-size check reached the handler with exactly 100 KiB of JSON. The default parser rejected 110 KiB before the handler. The SDK checks the serialized byte count before sending.
+
 The tests used service routes and storage with a simulated account and entitlement decision, deterministic model results and the gateway's event persistence routines. They did not exercise a hosted deployment, live identity provider, remote inference or a real gateway socket. The framework tests separately use a test socket.
 
 ## Repeat the repository checks

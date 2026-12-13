@@ -164,11 +164,13 @@ def _bundle(
 
 
 def _runtime_bundle(
-    agent_id: str, if_none_match: str | None
+    destination_id: str, if_none_match: str | None
 ) -> Op[SkillBundleDownload]:
-    agent = segment(_checked(agent_id, "agent_id", _PRODUCT_ID), "agent_id")
+    destination = segment(
+        _checked(destination_id, "destination_id", _PRODUCT_ID), "destination_id"
+    )
     return _bundle(
-        f"/api/v2/runtime/agents/{agent}/skill-bundle",
+        f"/api/v2/runtime/agents/{destination}/skill-bundle",
         if_none_match,
         "x-copilotkit-skills-revision",
     )
@@ -408,10 +410,10 @@ class Runtime(_Sync):
         super().__init__(transport)
 
     def download_skill_bundle(
-        self, agent_id: str, *, if_none_match: str | None = None
+        self, destination_id: str, *, if_none_match: str | None = None
     ) -> SkillBundleDownload:
-        """Read the authorized runtime Agent bundle using a Project key."""
-        return self._call(_runtime_bundle(agent_id, if_none_match))
+        """Use the configured runtime destination ID, which can differ from its owner."""
+        return self._call(_runtime_bundle(destination_id, if_none_match))
 
 
 class AsyncRuntime(_Async):
@@ -419,9 +421,9 @@ class AsyncRuntime(_Async):
         super().__init__(transport)
 
     async def download_skill_bundle(
-        self, agent_id: str, *, if_none_match: str | None = None
+        self, destination_id: str, *, if_none_match: str | None = None
     ) -> SkillBundleDownload:
-        return await self._call(_runtime_bundle(agent_id, if_none_match))
+        return await self._call(_runtime_bundle(destination_id, if_none_match))
 
 
 class Releases(_Sync):

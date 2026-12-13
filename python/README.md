@@ -131,7 +131,7 @@ To edit a draft, pass the unmodified snapshot and only the files to add or updat
 Use a Project key and the configured runtime destination ID to retrieve the released files. A working draft can be newer than a pinned release.
 
 ```python
-bundle = learning.runtime.download_skill_bundle(agent_id)
+bundle = learning.runtime.download_skill_bundle(destination_id=destination_id)
 if bundle.bytes is not None:
     install_reviewed_bundle(bundle.bytes)
 ```

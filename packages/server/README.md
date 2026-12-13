@@ -9,6 +9,6 @@ const learning = createLearningSdk({ apiKey: process.env.LEARNING_API_KEY! });
 const { token } = await learning.capture.createToken({ userId: session.user.id });
 ```
 
-A Project key can fetch a published ZIP with `learning.runtime.downloadSkillBundle(agentId)`. Use an authorized account token for edits and publication. Keep drafts separate from what your agent runs.
+A Project key can fetch a published ZIP with `learning.runtime.downloadSkillBundle(destinationId)`. Use an authorized account token for edits and publication. Keep drafts separate from what your agent runs.
 
 See the [server contract](https://github.com/CopilotKit/learning-sdk/blob/main/docs/SERVER-CONTRACT.md) and [quickstart](https://github.com/CopilotKit/learning-sdk#readme).

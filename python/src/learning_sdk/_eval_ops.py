@@ -145,6 +145,7 @@ class EvalsOps:
                 "content": dict(content),
             },
             idempotency_key=idempotency_key,
+            request_limit=32 * MIB,
             parse=_of(EvalRevisionReceipt),
         )
 

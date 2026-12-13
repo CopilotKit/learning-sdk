@@ -200,7 +200,7 @@ export async function write<T>(
   body: unknown,
   options: WriteOptions & { expectedVersion?: number; ifMatch?: string },
   parse: (data: unknown) => T,
-  limit = 1024 * 1024,
+  limits: { request?: number; response?: number } = {},
 ): Promise<T> {
   account(context);
   const key = options?.idempotencyKey;
@@ -228,13 +228,20 @@ export async function write<T>(
   } catch {
     throw invalidArgument("The request must be JSON serializable.");
   }
+  // Ordinary Project writes use the default JSON parser. Eval imports have a separate limit.
+  const maxBytes = limits.request ?? 100 * 1024;
+  if (
+    json !== undefined &&
+    (json.length > maxBytes || new TextEncoder().encode(json).length > maxBytes)
+  )
+    throw invalidArgument(`The JSON request exceeds ${maxBytes / 1024} KiB.`);
   const reply = await context.http.send({
     method,
     path: path(await context.root()),
     headers,
     body: json,
     expect: method === "DELETE" ? "none" : "json",
-    limit,
+    limit: limits.response ?? 1024 * 1024,
     signal: options.signal,
   });
   if (!reply.ok) throw refusal(reply);

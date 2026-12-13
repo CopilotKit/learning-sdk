@@ -185,10 +185,10 @@ Your app supplies `getCurrentAccessToken`, `approve` and a durable `decisionId`.
 
 ## Run a published Skill
 
-Configure a runtime destination in Learning. Follow tracks the Project release head. Pin keeps a selected release until you change it. Use the runtime destination ID for `agentId`.
+Configure a runtime destination in Learning. Follow tracks the Project release head. Pin keeps a selected release until you change it. Use the runtime destination ID. Its owning agent may have a different ID.
 
 ```ts
-const result = await learning.runtime.downloadSkillBundle(agentId);
+const result = await learning.runtime.downloadSkillBundle(destinationId);
 if (result.status === "downloaded") {
   await installReviewedBundle(result.bytes);
 }

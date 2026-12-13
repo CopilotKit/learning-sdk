@@ -402,3 +402,26 @@ it("blocks a Project key from filtering by a private Eval and refuses invalid bi
   }
   expect(calls).toHaveLength(0);
 });
+
+it("counts the UTF-8 body of a single edit and preserves the larger Eval import allowance", async () => {
+  const { fetch, calls } = fakeIntelligence({
+    [`PUT ${workflow}/skill`]: () => Response.json({ ...version, filesDigest: null }),
+    [`POST ${endpoint}/eval-suites/changes/revisions`]: () =>
+      Response.json({ suiteId: "changes", revision: 2, name: "Revisions", caseCount: 1 }),
+  });
+  const sdk = createLearningSdk({ ...access, fetch });
+  const draft = { ...version, filesDigest: null, files: { "SKILL.md": "base" } };
+  const budget = 100 * 1024 - JSON.stringify({ files: { "SKILL.md": "" } }).length;
+  const text = "é".repeat(Math.floor(budget / 2)) + "x".repeat(budget % 2);
+  await sdk.skills.save(draft, { "SKILL.md": text }, { idempotencyKey: "one" });
+  await expect(
+    sdk.skills.save(draft, { "SKILL.md": `${text}x` }, { idempotencyKey: "two" }),
+  ).rejects.toMatchObject({ code: "INVALID_ARGUMENT", retryable: false });
+  await sdk.evals.importRevision(
+    "changes",
+    2,
+    { filename: "cases.jsonl", content: JSON.stringify({ input: text }) },
+    { idempotencyKey: "import" },
+  );
+  expect(calls.map((call) => call.method)).toEqual(["PUT", "POST"]);
+});

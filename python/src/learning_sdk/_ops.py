@@ -278,6 +278,7 @@ class Core:
         idempotency_key: str | None = None,
         expected_version: int | None = None,
         if_match: str | None = None,
+        request_limit: int = 100 * 1024,
         limit: int = MIB,
     ) -> Op[T]: ...
 
@@ -293,6 +294,7 @@ class Core:
         idempotency_key: str | None = None,
         expected_version: int | None = None,
         if_match: str | None = None,
+        request_limit: int = 100 * 1024,
         limit: int = MIB,
     ) -> Op[None]: ...
 
@@ -307,6 +309,7 @@ class Core:
         idempotency_key: str | None = None,
         expected_version: int | None = None,
         if_match: str | None = None,
+        request_limit: int = 100 * 1024,
         limit: int = MIB,
     ) -> Op[T | None]:
         try:
@@ -319,6 +322,11 @@ class Core:
                 raise ValueError("Unicode surrogate")
         except (TypeError, ValueError, OverflowError, RecursionError):
             raise invalid_argument("The request body must be JSON.") from None
+        # Respect the route's JSON limit before a write can produce a misleading retry.
+        if encoded is not None and (
+            len(encoded) > request_limit or len(encoded.encode("utf-8")) > request_limit
+        ):
+            raise invalid_argument(f"The JSON request exceeds {request_limit // 1024} KiB.")
         if idempotency_key is not None:
             headers = {
                 **(headers or {}),

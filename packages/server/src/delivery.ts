@@ -198,14 +198,14 @@ async function downloadBundle(
 }
 
 export const runtimeResource = (context: Context) => ({
-  /** Fetch the ZIP currently authorized for a runtime Agent, using the Project key. */
+  /** Use the configured runtime destination ID, which can differ from its owner. */
   downloadSkillBundle(
-    agentId: string,
+    destinationId: string,
     options: DownloadOptions = {},
   ): Promise<SkillBundleDownload> {
     return downloadBundle(
       context,
-      `/api/v2/runtime/agents/${id(agentId, "agentId")}/skill-bundle`,
+      `/api/v2/runtime/agents/${id(destinationId, "destinationId")}/skill-bundle`,
       options,
       "x-copilotkit-skills-revision",
     );
@@ -239,7 +239,7 @@ export function releasesResource(context: Context) {
       },
       { idempotencyKey: options.idempotencyKey, signal: options.signal },
       parseRelease,
-      RELEASE_LIMIT,
+      { response: RELEASE_LIMIT },
     );
   }
   return {
@@ -355,7 +355,7 @@ export function destinationsResource(context: Context) {
       { releaseId, mode, targetKind },
       options,
       parse,
-      RELEASE_LIMIT,
+      { response: RELEASE_LIMIT },
     );
   }
   return {

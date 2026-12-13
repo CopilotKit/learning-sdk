@@ -249,6 +249,7 @@ export function evalsResource(context: Context) {
         { revision, content },
         options,
         revisionDetails,
+        { request: 32 * 1024 * 1024 },
       ),
     async getInsights(options: { signal?: AbortSignal } = {}) {
       return account(context).get(
