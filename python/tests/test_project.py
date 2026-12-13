@@ -2,7 +2,13 @@ import unittest
 
 import httpx
 from fake import ROOT, Fake, body, reply
-from learning_sdk import LearningError, SkillDraftMarker, WorkflowCapability
+from learning_sdk import (
+    AsyncLearningSdk,
+    LearningError,
+    LearningSdk,
+    SkillDraftMarker,
+    WorkflowCapability,
+)
 
 PROJECT = f"{ROOT}/learning"
 WORKFLOWS = f"{PROJECT}/workflows"
@@ -43,7 +49,22 @@ def page(*items: dict, cursor: str | None = None) -> dict:
     return {"items": items, "nextCursor": cursor}
 
 
+def account_write(request: httpx.Request) -> httpx.Response:
+    if request.headers.get("authorization") != "Bearer account":
+        return httpx.Response(401)
+    return httpx.Response(200, json={**body(request), "version": 1})
+
+
 class LearningProjectTest(unittest.TestCase):
+    def test_injected_client_auth_cannot_override_an_account_write(self) -> None:
+        http = httpx.Client(transport=httpx.MockTransport(account_write), auth=("other", "other"))
+        with LearningSdk(http_client=http, **ACCOUNT) as sdk:
+            result = sdk.settings.update(
+                auto_accept_workflows=True, auto_publish_skills=False,
+                expected_version=0, idempotency_key="settings",
+            )
+            self.assertEqual(result.version, 1)
+
     def test_workflow_search_preserves_query_and_reads_acceptance(self) -> None:
         def workflows(request: httpx.Request) -> httpx.Response:
             cursor = request.url.params.get("cursor")
@@ -286,6 +307,17 @@ class LearningProjectTest(unittest.TestCase):
 
 
 class AsyncProjectTest(unittest.IsolatedAsyncioTestCase):
+    async def test_injected_client_auth_cannot_override_an_account_write(self) -> None:
+        http = httpx.AsyncClient(
+            transport=httpx.MockTransport(account_write), auth=("other", "other")
+        )
+        async with AsyncLearningSdk(http_client=http, **ACCOUNT) as sdk:
+            result = await sdk.settings.update(
+                auto_accept_workflows=True, auto_publish_skills=False,
+                expected_version=0, idempotency_key="settings",
+            )
+            self.assertEqual(result.version, 1)
+
     async def test_evals_follow_the_correct_cursor_and_keep_revision_metadata(self) -> None:
         suite = f"{PROJECT}/eval-suites/booking/revisions"
         revision = f"{suite}/2"

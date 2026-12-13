@@ -274,6 +274,7 @@ class SyncTransport:
                 url,
                 params=params,
                 headers=headers,
+                auth=None,  # Preserve the SDK bearer token on a caller-provided client.
                 content=content,
                 timeout=self._timeout,
                 follow_redirects=False,
@@ -347,6 +348,7 @@ class AsyncTransport:
                 url,
                 params=params,
                 headers=headers,
+                auth=None,  # Preserve the SDK bearer token on a caller-provided client.
                 content=content,
                 timeout=self._timeout,
                 follow_redirects=False,

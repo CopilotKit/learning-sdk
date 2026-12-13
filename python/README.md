@@ -29,7 +29,7 @@ learning = LearningSdk(api_key=os.environ["LEARNING_API_KEY"])
 | `api_url` | `https://api.intelligence.copilotkit.ai` | Self-hosted Intelligence. |
 | `ws_url` | `wss://realtime.intelligence.copilotkit.ai` | Self-hosted realtime gateway. Set it with `api_url`. |
 | `timeout` | `15.0` | Seconds per request. |
-| `http_client` | a new one | Your own `httpx.Client` (or `httpx.AsyncClient`), for proxies or tests. The SDK never follows redirects. |
+| `http_client` | a new one | Your own `httpx.Client` (or `httpx.AsyncClient`), for proxies or tests. The SDK uses its own bearer token, disables client-level authentication for these requests and never follows redirects. |
 
 Use either client as a context manager, or call `close()` (`await aclose()` for async).
 
