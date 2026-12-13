@@ -30,4 +30,7 @@ A person signed in to Intelligence (Clerk): a member of the customer's organizat
 | Join token | Intelligence's one-use, 30-second credential for one gateway connection. Inside the capture token. |
 | Project API key | `runtimeApiKey` in the OpenAPI spec. The `apiKey` option. |
 | Access token | A token for an Intelligence account: a session, CLI credential or federated token. The `accessToken` option. |
-| Learning Space | The public name for what the API calls a Learning Container (`learningSpaceIds` is sent as `learningContainerIds`). |
+| Learning container | An authorized membership for a live Trajectory, selected by the server with `learningContainerIds`. The Project scopes Workflows and releases. |
+| Attempt | One goal evaluated against a Workflow definition. It may span multiple runs. The API identifies it within an assessment by `occurrenceId`. |
+| Draft | The editable file set for a Workflow. |
+| Release | An immutable selection of Skill checkpoints. A destination follows the latest release or pins one release. |

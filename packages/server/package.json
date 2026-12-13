@@ -1,7 +1,7 @@
 {
   "name": "@learning-sdk/server",
   "version": "0.0.0",
-  "description": "The Learning SDK for server code: capture tokens, evidence and Learning reads.",
+  "description": "Capture product activity, review Workflows and Evals, and publish and deliver Skills with CopilotKit Learning.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/CopilotKit/learning-sdk#readme",

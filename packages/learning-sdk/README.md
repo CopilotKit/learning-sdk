@@ -1,8 +1,8 @@
 # learning-sdk
 
-The Learning SDK: capture what users do in the browser, submit evidence from your server, and read what CopilotKit Learning finds.
+Capture product activity, review Workflow attempts and Eval coverage, and deliver published Skills to agents.
 
 - `learning-sdk`: the server SDK (`createLearningSdk`) and the ATIF codec.
 - `learning-sdk/browser`: the browser capture (`createCapture`).
 
-See the [quickstart](https://github.com/CopilotKit/learning-sdk#readme).
+See the [server contract](https://github.com/CopilotKit/learning-sdk/blob/main/docs/SERVER-CONTRACT.md) and [quickstart](https://github.com/CopilotKit/learning-sdk#readme).

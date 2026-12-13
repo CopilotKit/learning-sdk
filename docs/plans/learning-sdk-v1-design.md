@@ -1,6 +1,6 @@
 # Learning SDK v1: design plan
 
-Status: implemented, with the changes in section 0 · 2026-12-07
+Historical design from 2026-12-07. See the [current server contract](../SERVER-CONTRACT.md) for the Project API and public names.
 
 This plan redesigns the Learning SDK's packages and APIs. It starts from the code in
 [PR #2](https://github.com/CopilotKit/learning-sdk/pull/2). That PR wraps the Learning REST
