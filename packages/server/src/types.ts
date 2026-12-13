@@ -9,8 +9,8 @@ export interface CaptureTokenRequest {
   userId: string;
   /** A display name for the user. */
   userName?: string;
-  /** Learning Spaces to add the Trajectory to. */
-  learningSpaceIds?: string[];
+  /** Authorized live evidence memberships. Omit for capture without adding a Learning grant. */
+  learningContainerIds?: readonly string[];
   /**
    * The Desktop setup test ID, from server configuration for one approved test session.
    * Set it only for the intended signed-in tester. Leave it unset for ordinary capture.
@@ -59,7 +59,7 @@ export type EvidenceFormat = "ag-ui" | "atif" | "claude-code" | "codex" | "otlp"
 /** One redacted UTF-8 file. */
 export interface EvidenceBatch {
   sourceId: string;
-  /** Stable across retries. Sent as the Idempotency-Key. 1 to 128 visible ASCII characters. */
+  /** Stable across retries. Sent as the Idempotency-Key. Use a UUID or another evidence ID. */
   batchId: string;
   trajectoryId: string;
   /** Your app's user ID, from your verified session. */
@@ -84,6 +84,9 @@ export interface EvidenceReceipt extends RevisionRef {
 }
 
 export interface EvidenceRevision extends RevisionRef {
+  metadata?: {
+    agent: { name: string; version: string; extra: Record<string, unknown> | null };
+  } | null;
   batchId: string;
   eventCount: number;
   sha256: string;
@@ -129,33 +132,127 @@ export interface Source {
 // ---------------------------------------------------------------------------------------------
 // Learning output
 
-export interface Workflow {
-  workflowId: string;
-  version: number;
-  acceptance: "accepted" | "suggested" | "merged";
-  mergedInto: string | null;
-  origin: "description" | "recording" | "discovered";
+export interface WriteOptions {
+  /** A unique key for this action. Reuse it with identical input after a lost reply. */
+  idempotencyKey: string;
+  signal?: AbortSignal;
+}
+
+export interface ConditionalWriteOptions extends WriteOptions {
+  /** Version of this resource at the time of review. */
+  expectedVersion: number;
+}
+
+export interface WorkflowCapability {
+  name: string;
+  guidance?: string;
+  /** Retain the opaque reference when renaming an existing capability or adding guidance. */
+  capabilityRef?: string;
+}
+
+export interface WorkflowDefinition {
   name: string;
   description: string;
   outcome: string;
-  conditions: string[];
-  humanDecisions: string[];
-  /** The evidence revision the Workflow was found in. */
-  source: RevisionRef | null;
+  conditions: readonly string[];
+  humanDecisions: readonly string[];
 }
 
-export interface WorkflowOccurrence extends RevisionRef {
+export type WorkflowCreate = WorkflowDefinition & {
+  workflowId?: string;
+  capabilities?: readonly Omit<WorkflowCapability, "capabilityRef">[];
+} & ({ origin: "description"; source?: never } | { origin: "recording"; source: RevisionRef });
+
+export interface WorkflowAcceptance {
+  version: number;
+  acceptance: "accepted" | "suggested" | "merged";
+  mergedInto: string | null;
+}
+
+export interface Workflow extends WorkflowAcceptance, WorkflowDefinition {
   workflowId: string;
-  matchedWorkflowId: string;
+  origin: "description" | "recording" | "discovered";
+  capabilities: WorkflowCapability[];
+  source: RevisionRef | null;
+  /** On a detail read, the state of the latest generation for this Workflow. */
+  skillGeneration?: "pending" | "running" | "failed" | null;
+}
+
+/** Supply every capability that should remain after this edit. */
+export type WorkflowEdit = WorkflowDefinition &
+  Pick<Workflow, "origin" | "capabilities"> & { source?: RevisionRef | null };
+
+export interface AttemptRef {
   assessmentId: string;
   occurrenceId: string;
-  graphRevision: number;
-  sourceEventIds: string[];
-  observedAt: string;
+}
+
+export interface AttemptResult {
   completion: "completed" | "incomplete" | "unknown";
   correction: "corrected" | "uncorrected" | "unknown";
   included: boolean;
+}
+
+export interface WorkflowAttempt extends RevisionRef, AttemptRef, AttemptResult {
+  workflowId: string;
+  matchedWorkflowId: string;
+  graphRevision: number;
+  sourceEventIds: string[];
+  goalAnchor?: string | null;
+  goalLabel?: string | null;
+  definitionVersion?: number | null;
+  assessorVersion?: string;
+  reasons?: { match?: string | null; completion?: string | null; correction?: string | null };
+  observedAt: string;
   reviewVersion: number;
+}
+
+export interface AttemptCorrection extends AttemptResult {
+  version: number;
+  reason: string | null;
+  reviewerId: string | null;
+  reviewedAt: string | null;
+}
+
+export interface WorkflowGraphCitation extends RevisionRef {
+  kind: "recording" | "trajectory";
+  workflowId: string;
+  eventIds: string[];
+}
+
+export interface WorkflowGraph {
+  workflowId: string;
+  graphVersion: number;
+  activities: {
+    key: string;
+    title: string;
+    kind: "state" | "action" | "handoff" | "goal";
+    sharedWith: { workflowId: string; name: string }[];
+    citations: WorkflowGraphCitation[];
+  }[];
+  transitions: { from: string; to: string }[];
+  teaching: {
+    id: string;
+    statement: string;
+    intent:
+      | "guidance"
+      | "exception"
+      | "warning"
+      | "prohibition"
+      | "historical"
+      | "hypothetical"
+      | "uncertain";
+    condition: string | null;
+    operationKey: string | null;
+    transferred: boolean;
+    evidence:
+      | (WorkflowGraphCitation & {
+          kind: "recording";
+          spans: { eventId: string; startMs: number; endMs: number }[];
+        })
+      | { kind: "human"; workflowId: string; actorId: string; causeId: string };
+  }[];
+  uncertainties: string[];
 }
 
 export interface WorkflowCitation extends RevisionRef {
@@ -187,6 +284,8 @@ export interface WorkflowMetrics extends MetricCounts {
 }
 
 export interface Insight extends RevisionRef {
+  title?: string;
+  workflowIds?: string[];
   insightId: string;
   /** Null for an Insight about work no Workflow names yet. */
   workflowId: string | null;
@@ -197,7 +296,7 @@ export interface Insight extends RevisionRef {
   graphRevision: number;
 }
 
-export interface Skill {
+export interface SkillDraft {
   workflowId: string;
   version: number;
   /** File path to content. */
@@ -242,8 +341,8 @@ export type GraphEntry = GraphEntryBase &
         occurrenceId: string;
         assessmentId: string;
         included: boolean;
-        completion: WorkflowOccurrence["completion"];
-        correction: WorkflowOccurrence["correction"];
+        completion: WorkflowAttempt["completion"];
+        correction: WorkflowAttempt["correction"];
         reason: string;
       }
   );
@@ -300,7 +399,7 @@ export interface TrajectoryFilter {
   search?: string;
   /** Trajectories with an included occurrence of this Workflow. */
   workflowId?: string;
-  /** Trajectories in Workflows this shared Eval suite maps. */
+  /** Trajectories in Workflows this shared Eval suite maps. Requires an account. */
   evalSuiteId?: string;
   /** `unassessed` has no included occurrence. */
   outcome?: "complete" | "incomplete" | "unknown" | "unassessed";
@@ -320,4 +419,9 @@ export interface TrajectoryEvent {
 /** A closed Trajectory as ATIF v1.8: one bundle per agent run. */
 export interface TrajectoryAtif {
   bundles: AtifBundle[];
+}
+
+export interface TrajectoryEventPage extends Page<TrajectoryEvent> {
+  /** Return this as through alongside nextCursor when resuming a history walk manually. */
+  throughCursor: string | null;
 }

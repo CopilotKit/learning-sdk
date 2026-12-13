@@ -15,6 +15,8 @@ export interface CaptureTokenPayload {
   trajectoryId: string;
   /** Binds a resume token to the same setup test without passing the test ID to the browser. */
   setupTestDigest?: string;
+  /** A change in authorized live evidence membership starts a new Trajectory. */
+  membershipDigest?: string;
   /** A keyed digest of the user ID, so a token cannot resume another user's Trajectory. */
   user: string;
   /** Milliseconds since the epoch. */
@@ -66,6 +68,9 @@ export function decodeCaptureToken(token: unknown): CaptureTokenPayload {
     (parsed.setupTestDigest !== undefined &&
       (typeof parsed.setupTestDigest !== "string" ||
         !/^[A-Za-z0-9_-]{43}$/u.test(parsed.setupTestDigest))) ||
+    (parsed.membershipDigest !== undefined &&
+      (typeof parsed.membershipDigest !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/u.test(parsed.membershipDigest))) ||
     typeof parsed.user !== "string" ||
     !Number.isSafeInteger(parsed.issuedAt) ||
     !Number.isSafeInteger(parsed.expiresAt)

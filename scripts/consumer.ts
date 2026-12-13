@@ -18,9 +18,20 @@ const fetch: typeof globalThis.fetch = async (input, init) => {
     const { trajectoryId } = JSON.parse(String(init?.body));
     return Response.json({ trajectoryId, joinToken: "fixture" });
   }
+  if (path === "/api/v2/runtime/agents/runtime/skill-bundle")
+    return new Response(null, {
+      status: 304,
+      headers: {
+        etag: '"bundle-1"',
+        "x-copilotkit-skills-revision": "9007199254740993",
+        "x-learning-release-id": "11111111-1111-4111-8111-111111111111",
+      },
+    });
+  if (path.endsWith("/workflows/checkout/skill"))
+    return Response.json({ workflowId: "checkout", files: {}, filesDigest: null, version: 0 });
   if (path.endsWith("/learning/workflows"))
     return Response.json({
-      items: [{ workflowId: "checkout", version: 1, acceptance: "accepted" }],
+      items: [{ workflowId: "checkout", version: 1, capabilities: [], acceptance: "accepted" }],
       nextCursor: null,
     });
   return Response.json({ code: "IDEMPOTENCY_KEY_CONFLICT" }, { status: 409 });
@@ -32,6 +43,19 @@ assert.ok(token.startsWith("v1."));
 const names: string[] = [];
 for await (const workflow of learning.workflows.list()) names.push(workflow.workflowId);
 assert.deepEqual(names, ["checkout"]);
+assert.equal((await learning.skills.getDraft("checkout")).version, 0);
+const download = await learning.runtime.downloadSkillBundle("runtime", {
+  ifNoneMatch: '"bundle-1"',
+});
+assert.equal(download.status, "not-modified");
+assert.equal(download.registryRevision, "9007199254740993");
+await assert.rejects(
+  learning.settings.update(
+    { autoAcceptWorkflows: false, autoPublishSkills: false },
+    { expectedVersion: 0, idempotencyKey: "manual" },
+  ),
+  (error) => error instanceof LearningError && error.code === "FORBIDDEN",
+);
 await assert.rejects(
   learning.evidence.submit({
     sourceId: "source",

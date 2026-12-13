@@ -57,6 +57,12 @@ it("checks a batch before any request", async () => {
     { ...batch, batchId: "not\nascii" },
     { ...batch, batchId: "x".repeat(129) },
     { ...batch, content: "" },
+    { ...batch, batchId: "a/b" },
+    { ...batch, sourceId: "." },
+    { ...batch, trajectoryId: "@session" },
+    { ...batch, userId: "invalid\n" },
+    { ...batch, gaps: [""] },
+    { ...batch, gaps: Array(65).fill("missing") },
     { ...batch, content: "\ud800 lone surrogate" },
     { ...batch, userId: "" },
   ])
@@ -79,8 +85,13 @@ it("lists and reads revisions with a receipt as the reference", async () => {
   const { fetch, calls } = fakeIntelligence({
     [`GET ${ROOT}/learning/evidence/revisions`]: () =>
       Response.json({ items: [revision], nextCursor: null }),
-    [`GET ${at}`]: () =>
-      Response.json({ ...revision, ranges: [{ ...revision, sequence: 1 }], nextCursor: null }),
+    [`GET ${at}`]: ({ url }) =>
+      Response.json({
+        ...revision,
+        ...(url.searchParams.get("include") === "metadata" ? { metadata: null } : {}),
+        ranges: [{ ...revision, sequence: 1 }],
+        nextCursor: null,
+      }),
     [`GET ${at}/events`]: () =>
       Response.json({ items: [{ id: "e1", event: { type: "CUSTOM" } }], nextCursor: null }),
     [`GET ${at}/event`]: () => Response.json({ id: "e1", event: { type: "CUSTOM" }, offset: 0 }),
@@ -90,6 +101,10 @@ it("lists and reads revisions with a receipt as the reference", async () => {
   expect(listed.items).toEqual([revision]);
   expect(calls.at(-1)?.url.searchParams.get("trajectoryId")).toBe("session:1");
   expect(await learning.evidence.getRevision(receipt)).toEqual(revision);
+  expect(await learning.evidence.getRevision(receipt, { includeMetadata: true })).toEqual({
+    ...revision,
+    metadata: null,
+  });
   expect((await learning.evidence.listRanges(receipt)).items).toEqual([
     { ...revision, sequence: 1 },
   ]);
@@ -97,6 +112,7 @@ it("lists and reads revisions with a receipt as the reference", async () => {
     { id: "e1", event: { type: "CUSTOM" } },
   ]);
   expect(await learning.evidence.getEvent(receipt, "e1")).toEqual({
+    offset: 0,
     id: "e1",
     event: { type: "CUSTOM" },
   });

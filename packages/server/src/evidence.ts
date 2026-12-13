@@ -15,6 +15,7 @@ import { invalidArgument, segment, text } from "./validate.js";
 
 const MiB = 1024 * 1024;
 const encoder = new TextEncoder();
+const evidenceId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const headerSafe = /^[\x21-\x7e]{1,128}$/u;
 
 const hex = (bytes: ArrayBuffer) =>
@@ -27,7 +28,7 @@ const revisionPath = (root: string, at: RevisionRef) => {
 
 const revision = (data: unknown): EvidenceRevision => {
   if (!record(data) || typeof data.revisionId !== "string") throw invalidResponse();
-  const { ranges: _ranges, nextCursor: _next, metadata: _metadata, ...summary } = data;
+  const { ranges: _ranges, nextCursor: _next, ...summary } = data;
   return summary as unknown as EvidenceRevision;
 };
 
@@ -61,12 +62,21 @@ export function evidenceResource(context: Context) {
     async submit(batch: EvidenceBatch, options: { signal?: AbortSignal } = {}) {
       if (!record(batch)) throw invalidArgument("A batch is required.");
       const { sourceId, batchId, userId, trajectoryId, format, content, gaps } = batch;
-      text(sourceId, "sourceId");
-      text(trajectoryId, "trajectoryId");
-      text(userId, "userId");
-      text(format, "format");
-      if (typeof batchId !== "string" || !headerSafe.test(batchId))
-        throw invalidArgument("batchId must be 1 to 128 visible ASCII characters.");
+      for (const [name, id] of Object.entries({ sourceId, trajectoryId, batchId })) {
+        if (typeof id !== "string" || !evidenceId.test(id))
+          throw invalidArgument(`${name} must be a valid evidence ID.`);
+      }
+      if (text(userId, "userId").length > 1024 || /\p{Cc}/u.test(userId))
+        throw invalidArgument("userId is invalid.");
+      if (
+        gaps !== undefined &&
+        (!Array.isArray(gaps) ||
+          gaps.length > 64 ||
+          gaps.some((gap) => typeof gap !== "string" || !gap.length || gap.length > 256))
+      )
+        throw invalidArgument("Supply at most 64 gaps, each 1 to 256 characters.");
+      if (!["ag-ui", "atif", "claude-code", "codex", "otlp"].includes(format))
+        throw invalidArgument("format is invalid.");
       if (
         typeof content !== "string" ||
         content.length === 0 ||
@@ -126,8 +136,16 @@ export function evidenceResource(context: Context) {
       ),
 
     /** One sealed revision's summary. */
-    getRevision: (at: RevisionRef, options: { signal?: AbortSignal } = {}) =>
-      context.get((root) => revisionPath(root, at), { limit: 1 }, options.signal, revision),
+    getRevision: (
+      at: RevisionRef,
+      options: { includeMetadata?: boolean; signal?: AbortSignal } = {},
+    ) =>
+      context.get(
+        (root) => revisionPath(root, at),
+        { limit: 1, include: options.includeMetadata ? "metadata" : undefined },
+        options.signal,
+        revision,
+      ),
 
     /** The ranges (accepted files) that produced a revision. */
     listRanges: (at: RevisionRef, options: PageOptions = {}) =>
@@ -154,10 +172,16 @@ export function evidenceResource(context: Context) {
         (root) => `${revisionPath(root, at)}/event`,
         { eventId: text(eventId, "eventId") },
         options.signal,
-        (data): EvidenceEvent => {
-          if (!record(data) || typeof data.id !== "string" || !record(data.event))
+        (data): EvidenceEvent & { offset: number } => {
+          if (
+            !record(data) ||
+            data.id !== eventId ||
+            !Number.isSafeInteger(data.offset) ||
+            (data.offset as number) < 0 ||
+            !record(data.event)
+          )
             throw invalidResponse();
-          return { id: data.id, event: data.event };
+          return { id: data.id, event: data.event, offset: data.offset as number };
         },
         16 * MiB,
       ),

@@ -42,7 +42,7 @@ const messages: Record<LearningErrorCode, string> = {
   FORBIDDEN: "The credential may not do this.",
   NOT_FOUND: "Not found.",
   CONFLICT: "The request conflicts with the current state.",
-  IDEMPOTENCY_CONFLICT: "This batch ID was already used with different content.",
+  IDEMPOTENCY_CONFLICT: "This idempotency key was already used for a different request.",
   NOT_ENTITLED: "This feature is not enabled for the organization.",
   RATE_LIMITED: "Too many requests.",
   SERVER_ERROR: "Intelligence failed to handle the request.",

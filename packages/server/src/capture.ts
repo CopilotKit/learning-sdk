@@ -19,7 +19,26 @@ import { invalidArgument } from "./validate.js";
 const JOIN_TOKEN_TTL_MS = 30_000;
 /** A token older than this never resumes: a new Trajectory starts. */
 const MAX_RESUME_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-const setupTestIdSchema = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+export const setupTestIdSchema =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+export const isSetupEventName = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length <= 200 &&
+  /^[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+$/u.test(value);
+
+// The server trims identities. Never let two application IDs collapse into one subject.
+const isUserId = (value: unknown) =>
+  typeof value === "string" &&
+  value.length > 0 &&
+  value.length <= 1024 &&
+  value.trim() === value &&
+  !/[\ud800-\udfff]/u.test(value);
+
+const digest = async (text: string) =>
+  toBase64Url(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))),
+  );
 
 export function captureResource(context: Context) {
   const signer =
@@ -33,11 +52,9 @@ export function captureResource(context: Context) {
       body: JSON.stringify({
         trajectoryId,
         endUserId: request.userId,
+        learningContainerIds: request.learningContainerIds,
         ...(request.setupTestId === undefined ? {} : { setupTestId: request.setupTestId }),
         ...(request.userName === undefined ? {} : { appUserName: request.userName }),
-        ...(request.learningSpaceIds === undefined
-          ? {}
-          : { learningContainerIds: request.learningSpaceIds }),
       }),
       signal: request.signal,
     });
@@ -64,11 +81,8 @@ export function captureResource(context: Context) {
         throw new LearningError("FORBIDDEN", { detail: "Setup outcomes need a Project key." });
       if (
         !record(request) ||
-        typeof request.userId !== "string" ||
-        !request.userId.trim() ||
-        typeof request.eventName !== "string" ||
-        request.eventName.length > 200 ||
-        !/^[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+$/u.test(request.eventName) ||
+        !isUserId(request.userId) ||
+        !isSetupEventName(request.eventName) ||
         !record(request.fields) ||
         Object.keys(request.fields).length > 20 ||
         Object.hasOwn(request.fields, "seq") ||
@@ -83,19 +97,20 @@ export function captureResource(context: Context) {
         )
       )
         throw invalidArgument("Use the test event name and up to 20 safe scalar outcome fields.");
-      const payload = await signer.verify(request.captureToken, request.userId);
+      const { userId, eventName, captureToken } = request;
+      const fields = { ...request.fields };
+      const payload = await signer.verify(captureToken, userId);
       if (!payload?.setupTestDigest)
         throw new LearningError("FORBIDDEN", {
           detail: "Use the signed capture token for this test user.",
         });
-      const fields = { ...request.fields };
       const reply = await context.http.send({
         method: "POST",
         path: "/api/trajectories/setup-events",
         body: JSON.stringify({
           trajectoryId: payload.trajectoryId,
-          endUserId: request.userId,
-          eventName: request.eventName,
+          endUserId: userId,
+          eventName,
           fields,
         }),
         signal: request.signal,
@@ -110,7 +125,7 @@ export function captureResource(context: Context) {
           detail: "The setup outcome reply is invalid.",
         });
       return {
-        eventName: request.eventName,
+        eventName,
         value: { ...fields, learningSetupProofId: reply.data.proofId },
       };
     },
@@ -127,40 +142,50 @@ export function captureResource(context: Context) {
         throw new LearningError("FORBIDDEN", {
           detail: "Capture tokens need a Project key (apiKey), not an access token.",
         });
-      if (!record(request) || typeof request.userId !== "string" || !request.userId.trim())
-        throw invalidArgument("userId is required.");
+      if (!record(request) || !isUserId(request.userId))
+        throw invalidArgument(
+          "Use a non-empty userId up to 1024 characters with no surrounding whitespace.",
+        );
       if (
-        request.learningSpaceIds !== undefined &&
-        (!Array.isArray(request.learningSpaceIds) ||
-          request.learningSpaceIds.some((id) => typeof id !== "string" || !id))
+        request.userName !== undefined &&
+        (typeof request.userName !== "string" ||
+          !request.userName.trim() ||
+          request.userName.trim().length > 255)
       )
-        throw invalidArgument("learningSpaceIds must be a list of IDs.");
-
+        throw invalidArgument("userName must be 1 to 255 characters.");
       const testId = request.setupTestId;
       if (testId !== undefined && (typeof testId !== "string" || !setupTestIdSchema.test(testId)))
         throw invalidArgument("setupTestId must be the UUID from Desktop setup.");
-      const setupTestDigest =
-        testId === undefined
-          ? undefined
-          : toBase64Url(
-              new Uint8Array(
-                await crypto.subtle.digest("SHA-256", new TextEncoder().encode(testId)),
-              ),
-            );
+      const ids = request.learningContainerIds;
+      if (
+        ids !== undefined &&
+        (!Array.isArray(ids) ||
+          ids.length > 100 ||
+          ids.some(
+            (id) =>
+              typeof id !== "string" || id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id),
+          ))
+      )
+        throw invalidArgument("Use up to 100 valid Learning container IDs.");
+      const memberships = ids?.length ? [...new Set(ids)].sort() : undefined;
+      const input = { ...request, learningContainerIds: memberships };
+      const setupTestDigest = testId === undefined ? undefined : await digest(testId);
+      const membershipDigest = await digest(JSON.stringify(memberships ?? []));
       const now = Date.now();
       const previous =
-        typeof request.resume === "string"
-          ? await signer.verify(request.resume, request.userId)
+        typeof input.resume === "string"
+          ? await signer.verify(input.resume, input.userId)
           : undefined;
       const resumable =
         previous !== undefined &&
+        previous.membershipDigest === membershipDigest &&
         previous.setupTestDigest === setupTestDigest &&
         now - previous.issuedAt < MAX_RESUME_AGE_MS;
 
       let trajectoryId = resumable ? previous.trajectoryId : crypto.randomUUID();
       let joinToken: string;
       try {
-        joinToken = await join(trajectoryId, request);
+        joinToken = await join(trajectoryId, input);
       } catch (error) {
         // The resumed Trajectory closed, or no longer accepts this user: start a new one.
         const stale =
@@ -170,7 +195,7 @@ export function captureResource(context: Context) {
             (error.code === "CONFLICT" && error.serverCode === "TRAJECTORY_APP_USER_CONFLICT"));
         if (!resumable || !stale) throw error;
         trajectoryId = crypto.randomUUID();
-        joinToken = await join(trajectoryId, request);
+        joinToken = await join(trajectoryId, input);
       }
 
       const payload: CaptureTokenPayload = {
@@ -178,8 +203,9 @@ export function captureResource(context: Context) {
         socketUrl: context.socketUrl,
         trajectoryId,
         ...(setupTestDigest === undefined ? {} : { setupTestDigest }),
-        user: await signer.userDigest(request.userId),
-        issuedAt: resumable ? previous.issuedAt : now,
+        membershipDigest,
+        user: await signer.userDigest(input.userId),
+        issuedAt: trajectoryId === previous?.trajectoryId ? previous.issuedAt : now,
         expiresAt: now + JOIN_TOKEN_TTL_MS,
       };
       return {

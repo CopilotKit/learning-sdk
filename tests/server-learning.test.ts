@@ -2,7 +2,13 @@ import { createLearningSdk, ingestAtif } from "learning-sdk";
 import { expect, it } from "vitest";
 import { fakeIntelligence, ROOT } from "./support/fake-intelligence";
 
-const workflow = { workflowId: "checkout", version: 2, acceptance: "accepted", name: "Checkout" };
+const workflow = {
+  workflowId: "checkout",
+  version: 2,
+  capabilities: [],
+  acceptance: "accepted",
+  name: "Checkout",
+};
 
 it("awaits one page or iterates every page, through empty pages", async () => {
   const pages: Record<string, unknown> = {
@@ -49,18 +55,35 @@ it("reads a Workflow, its occurrences, citations and metrics", async () => {
   const { fetch, calls } = fakeIntelligence({
     [`GET ${base}`]: () => Response.json(workflow),
     [`GET ${base}/occurrences`]: () =>
-      Response.json({ items: [{ occurrenceId: "o1", workflowId: "checkout" }], nextCursor: null }),
+      Response.json({
+        items: [
+          {
+            occurrenceId: "o1",
+            workflowId: "checkout",
+            assessmentId: "a1",
+            included: true,
+            completion: "completed",
+            correction: "unknown",
+            reviewVersion: 0,
+          },
+        ],
+        nextCursor: null,
+      }),
     [`GET ${base}/evidence`]: () =>
-      Response.json({ source: null, citations: [{ eventId: "e1" }], nextCursor: null }),
+      Response.json({
+        source: null,
+        citations: [{ eventId: "e1", sourceId: "s", trajectoryId: "t", revisionId: "r" }],
+        nextCursor: null,
+      }),
     [`GET ${base}/metrics`]: () =>
       Response.json({ total: 3, completionRate: null, correctionRate: 0.5 }),
   });
   const learning = createLearningSdk({ apiKey: "key", fetch });
   expect(await learning.workflows.get("checkout")).toEqual(workflow);
-  expect((await learning.workflows.listOccurrences("checkout")).items).toHaveLength(1);
+  expect((await learning.workflows.listAttempts("checkout")).items).toHaveLength(1);
   expect(await learning.workflows.listCitations("checkout")).toEqual({
     source: null,
-    items: [{ eventId: "e1" }],
+    items: [{ eventId: "e1", sourceId: "s", trajectoryId: "t", revisionId: "r" }],
     nextCursor: null,
   });
   const metrics = await learning.workflows.getMetrics("checkout", {
@@ -87,7 +110,7 @@ it("lists Insights in one list, with the filter and limit on every page", async 
       Response.json(
         url.searchParams.get("cursor")
           ? { items: [{ insightId: "i2", finding: "b", workflowId: "checkout" }], nextCursor: null }
-          : { items: [{ insightId: "i1", finding: "a" }], nextCursor: "next" },
+          : { items: [{ insightId: "i1", finding: "a", workflowId: null }], nextCursor: "next" },
       ),
   });
   const learning = createLearningSdk({ apiKey: "key", fetch });
@@ -107,18 +130,18 @@ it("reads a Skill and a checkpoint with the expected digest", async () => {
     workflowId: "checkout",
     version: 3,
     files: { "SKILL.md": "x" },
-    filesDigest: "d",
+    filesDigest: "d".repeat(64),
   };
   const { fetch, calls } = fakeIntelligence({
     [`GET ${base}/skill`]: () => Response.json(skill),
     [`GET ${base}/checkpoints/3`]: () => Response.json({ ...skill, reviewerId: "r" }),
   });
   const learning = createLearningSdk({ apiKey: "key", fetch });
-  expect(await learning.skills.get("checkout")).toEqual(skill);
-  await learning.skills.getCheckpoint("checkout", { version: 3, filesDigest: "d" });
-  expect(calls.at(-1)?.url.searchParams.get("filesDigest")).toBe("d");
+  expect(await learning.skills.getDraft("checkout")).toEqual(skill);
+  await learning.skills.getCheckpoint("checkout", { version: 3, filesDigest: "d".repeat(64) });
+  expect(calls.at(-1)?.url.searchParams.get("filesDigest")).toBe("d".repeat(64));
   await expect(
-    learning.skills.getCheckpoint("checkout", { version: -1, filesDigest: "d" }),
+    learning.skills.getCheckpoint("checkout", { version: -1, filesDigest: "d".repeat(64) }),
   ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
 });
 
@@ -159,7 +182,12 @@ it("returns Trajectories with userId, and walks events pinned to the first page"
               throughCursor: "end",
               hasMore: false,
             }
-          : { records: [{ eventId: "e1" }], nextCursor: "p2", throughCursor: "end", hasMore: true },
+          : {
+              records: [{ eventId: "e1", sourceId: "s", trajectoryId: "t", revisionId: "r" }],
+              nextCursor: "p2",
+              throughCursor: "end",
+              hasMore: true,
+            },
       ),
   });
   const learning = createLearningSdk({ apiKey: "key", fetch });

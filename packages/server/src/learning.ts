@@ -1,168 +1,21 @@
 import { parseAtifBundle } from "@learning-sdk/atif";
-import { LearningError, type Page, type PageOptions } from "@learning-sdk/core";
+import { LearningError, type PageOptions } from "@learning-sdk/core";
 import { invalidResponse, parsePage, record } from "@learning-sdk/core/internal";
-import type { Context } from "./context.js";
+import { isSetupEventName, setupTestIdSchema } from "./capture.js";
+import { account, type Context } from "./context.js";
 import type {
   GraphEntry,
   GraphPage,
-  Insight,
-  RevisionRef,
-  Skill,
-  SkillCheckpoint,
   Trajectory,
   TrajectoryAtif,
   TrajectoryEvent,
+  TrajectoryEventPage,
   TrajectoryFilter,
-  Workflow,
-  WorkflowCitation,
-  WorkflowCitationPage,
-  WorkflowMetrics,
-  WorkflowOccurrence,
 } from "./types.js";
-import { invalidArgument, segment, timestamp } from "./validate.js";
+import { invalidArgument, items, object, segment } from "./validate.js";
+import { range } from "./workflows.js";
 
 const MiB = 1024 * 1024;
-
-/** Checks the fields the SDK depends on. The rest follow the contract. */
-const object =
-  <T>(...required: string[]) =>
-  (data: unknown): T => {
-    if (!record(data) || required.some((key) => !(key in data))) throw invalidResponse();
-    return data as T;
-  };
-
-const items =
-  <T>(parse: (value: unknown) => T, key = "items") =>
-  (data: unknown): Page<T> => {
-    const page = parsePage<unknown>(data, key);
-    return { items: page.items.map(parse), nextCursor: page.nextCursor };
-  };
-
-const workflow = object<Workflow>("workflowId", "version", "acceptance");
-
-export function workflowsResource(context: Context) {
-  const path = (root: string, workflowId?: string) =>
-    `${root}/learning/workflows${workflowId === undefined ? "" : `/${segment(workflowId, "workflowId")}`}`;
-  return {
-    list: (options: PageOptions = {}) =>
-      context.list<Workflow>(
-        (root) => path(root),
-        options,
-        () => ({}),
-        items(workflow),
-      ),
-
-    get: (workflowId: string, options: { signal?: AbortSignal } = {}) =>
-      context.get((root) => path(root, workflowId), {}, options.signal, workflow),
-
-    /** Where the Workflow was observed, with completion and correction. */
-    listOccurrences: (workflowId: string, options: PageOptions = {}) =>
-      context.list<WorkflowOccurrence>(
-        (root) => `${path(root, workflowId)}/occurrences`,
-        options,
-        () => ({}),
-        items(object<WorkflowOccurrence>("occurrenceId", "workflowId")),
-      ),
-
-    /** The evidence that supports, or contradicts, the Workflow. */
-    listCitations: (workflowId: string, options: PageOptions = {}) =>
-      context.list<WorkflowCitation, WorkflowCitationPage>(
-        (root) => `${path(root, workflowId)}/evidence`,
-        options,
-        () => ({}),
-        (data) => {
-          const page = parsePage<WorkflowCitation>(data, "citations");
-          const source = (data as { source?: RevisionRef | null }).source ?? null;
-          return { ...page, source };
-        },
-      ),
-
-    /**
-     * Completion and correction counts from `start` (inclusive) to `end` (exclusive).
-     * `bucket: "day"` adds per-day `buckets` and needs both times, at most 366 days apart.
-     */
-    getMetrics: async (
-      workflowId: string,
-      options: {
-        start?: string | Date;
-        end?: string | Date;
-        bucket?: "day";
-        signal?: AbortSignal;
-      } = {},
-    ) =>
-      context.get(
-        (root) => `${path(root, workflowId)}/metrics`,
-        {
-          start: timestamp(options.start, "start"),
-          end: timestamp(options.end, "end"),
-          bucket: options.bucket,
-        },
-        options.signal,
-        object<WorkflowMetrics>("total", "completionRate", "correctionRate"),
-      ),
-  };
-}
-
-export function insightsResource(context: Context) {
-  return {
-    /**
-     * The Project's current Insights, ordered by `insightId`. `workflowId` keeps one Workflow's.
-     * An Insight about work no Workflow names yet has `workflowId: null`.
-     */
-    list: (options: PageOptions & { workflowId?: string } = {}) =>
-      context.list<Insight>(
-        (root) => `${root}/learning/insights`,
-        options,
-        // The server binds a cursor to the filter and limit, so every page sends the same ones.
-        () => ({ workflowId: options.workflowId }),
-        items((value) => {
-          const insight = object<Insight>("insightId", "finding")(value);
-          return { ...insight, workflowId: insight.workflowId ?? null };
-        }),
-      ),
-  };
-}
-
-export function skillsResource(context: Context) {
-  const path = (root: string, workflowId: string) =>
-    `${root}/learning/workflows/${segment(workflowId, "workflowId")}`;
-  return {
-    /** The current Skill files Learning drafted for a Workflow. */
-    get: (workflowId: string, options: { signal?: AbortSignal } = {}) =>
-      context.get(
-        (root) => `${path(root, workflowId)}/skill`,
-        {},
-        options.signal,
-        object<Skill>("workflowId", "version", "files", "filesDigest"),
-        16 * MiB,
-      ),
-
-    /**
-     * A reviewed version of the Skill. `filesDigest` is the digest of the files you expect, for
-     * example a Skill's `filesDigest`; the server refuses a version whose files differ.
-     */
-    getCheckpoint: async (
-      workflowId: string,
-      checkpoint: { version: number; filesDigest: string; signal?: AbortSignal },
-    ) => {
-      if (
-        !record(checkpoint) ||
-        !Number.isSafeInteger(checkpoint.version) ||
-        checkpoint.version < 0
-      )
-        throw invalidArgument("version must be a whole number.");
-      if (typeof checkpoint.filesDigest !== "string" || checkpoint.filesDigest.length === 0)
-        throw invalidArgument("filesDigest is required.");
-      return context.get(
-        (root) => `${path(root, workflowId)}/checkpoints/${checkpoint.version}`,
-        { filesDigest: checkpoint.filesDigest },
-        checkpoint.signal,
-        object<SkillCheckpoint>("workflowId", "version", "files", "filesDigest", "reviewerId"),
-        16 * MiB,
-      );
-    },
-  };
-}
 
 export function graphResource(context: Context) {
   return {
@@ -197,15 +50,12 @@ function trajectory(value: unknown): Trajectory {
   };
 }
 
-/** The end of the history window each first page saw. Later pages of a walk send it back. */
-const historyEnd = new WeakMap<Page<TrajectoryEvent>, string>();
-
 export function trajectoriesResource(context: Context) {
   const path = (root: string, trajectoryId?: string) =>
     `${root}/trajectories${trajectoryId === undefined ? "" : `/${segment(trajectoryId, "trajectoryId")}`}`;
   return {
     list: (options: PageOptions & TrajectoryFilter = {}) =>
-      context.list<Trajectory>(
+      (options.evalSuiteId === undefined ? context : account(context)).list<Trajectory>(
         (root) => path(root),
         options,
         () => ({
@@ -214,8 +64,7 @@ export function trajectoriesResource(context: Context) {
           workflowId: options.workflowId,
           evalSuiteId: options.evalSuiteId,
           outcome: options.outcome,
-          start: timestamp(options.start, "start"),
-          end: timestamp(options.end, "end"),
+          ...range(options),
         }),
         items(trajectory),
       ),
@@ -227,30 +76,62 @@ export function trajectoriesResource(context: Context) {
      * A Trajectory's events in order, oldest first unless `order: "desc"`. A walk is pinned to the
      * events that existed when it started, so events that arrive later do not move it.
      */
-    listEvents: (trajectoryId: string, options: PageOptions & { order?: "asc" | "desc" } = {}) =>
-      context.list<TrajectoryEvent>(
+    listEvents: (
+      trajectoryId: string,
+      options: PageOptions & { order?: "asc" | "desc"; through?: string } = {},
+    ) =>
+      context.list<TrajectoryEvent, TrajectoryEventPage>(
         (root) => `${path(root, trajectoryId)}/events`,
         options,
         (first) => ({
           mode: "history",
           order: options.order,
-          through: first === undefined ? undefined : historyEnd.get(first),
+          through: options.through ?? first?.throughCursor ?? undefined,
         }),
         (data) => {
           const page = parsePage<TrajectoryEvent>(data, "records");
           const { throughCursor, hasMore } = data as { throughCursor?: unknown; hasMore?: unknown };
           if (
             !(throughCursor === null || typeof throughCursor === "string") ||
-            typeof hasMore !== "boolean"
+            typeof hasMore !== "boolean" ||
+            (hasMore && (!page.nextCursor || !throughCursor))
           )
             throw invalidResponse();
           // The server keeps a cursor after the last history page. Drop it so a walk ends.
-          const result = { ...page, nextCursor: hasMore ? page.nextCursor : null };
-          if (throughCursor !== null) historyEnd.set(result, throughCursor);
-          return result;
+          return { ...page, throughCursor, nextCursor: hasMore ? page.nextCursor : null };
         },
         16 * MiB,
       ),
+
+    /** Find the persisted event for a Desktop setup test with the account that can read it. */
+    async getSetupEvent(
+      setupTestId: string,
+      eventName: string,
+      options: { signal?: AbortSignal } = {},
+    ) {
+      if (
+        typeof setupTestId !== "string" ||
+        !setupTestIdSchema.test(setupTestId) ||
+        !isSetupEventName(eventName)
+      )
+        throw invalidArgument("Use the test ID and event name from Desktop setup.");
+      return account(context).get(
+        (root) => `${root}/trajectory-setup-tests/${segment(setupTestId, "setupTestId")}`,
+        { eventName },
+        options.signal,
+        (data) => {
+          if (!record(data)) throw invalidResponse();
+          if (data.record === null) return null;
+          return object<TrajectoryEvent>(
+            "eventId",
+            "trajectoryId",
+            "position",
+            "persistedAt",
+            "event",
+          )(data.record);
+        },
+      );
+    },
 
     /**
      * A closed, sealed Trajectory as ATIF v1.8, one bundle per agent run. Each bundle is checked,
