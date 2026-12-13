@@ -1,6 +1,6 @@
 # Learning server contract
 
-The TypeScript and Python clients target the Project Learning API. The [migration notes](../CHANGELOG.md) list the breaking changes. Use the server build that includes Project releases, Workflow graphs and criteria-based Eval drill-down. The SDK does not fall back to older routes.
+The TypeScript and Python clients target the Project Learning API. Use the server build that includes Project releases, Workflow graphs and criteria-based Eval drill-down.
 
 ## Choose the right credential
 
@@ -31,8 +31,8 @@ The API root for Project operations is `/api/v2/organizations/{org}/projects/{pr
 
 ## Capture and evidence
 
-1. Your authenticated handler selects the app user and any authorized `learningContainerIds`. The SDK sends those fields and a generated Trajectory ID to `POST /api/trajectories/join`. An omitted or empty selection creates no Learning membership. An assignment alone cannot override a denied source or an erased subject.
-2. Return the signed capture token to the browser with `Cache-Control: no-store`. The embedded gateway credential is single use and valid for 30 seconds. The server checks the signature, user, setup test and sorted, deduplicated memberships on reconnect. A changed binding, a closed Trajectory or a resume token seven days old starts a new Trajectory.
+1. Your authenticated handler supplies the app user from its verified session. The SDK sends the app user and a generated Trajectory ID to `POST /api/trajectories/join` with the Project key. Intelligence scopes capture to that Project. Once your organization enables Learning, Intelligence can use captures that close during the active period. Withdrawing source access or erasing the app user’s data blocks that evidence.
+2. Return the signed capture token to the browser with `Cache-Control: no-store`. The embedded gateway credential is single use and valid for 30 seconds. On reconnect the server SDK verifies the signature under the Project key and checks that the app user and optional setup test match. A changed binding, a closed Trajectory or a resume token seven days old starts a new Trajectory.
 3. For a Desktop setup test, restrict `setupTestId` to the tester's session. Pass the current capture token and safe fields from the saved action to `createSetupOutcome`. It registers the outcome at `POST /api/trajectories/setup-events`. Log its exact `eventName` and `value` in the browser. `getSetupEvent` returns `null` until the proof matches a stored event. Remove the test ID after setup.
 4. Submit redacted `ag-ui`, `atif`, `claude-code`, `codex` or `otlp` files up to 1 MiB. Source, batch and Trajectory IDs start with an ASCII letter or digit and may contain letters, digits, dots, underscores, colons and hyphens, up to 128 characters. The receipt must match the IDs and SHA-256. Reuse the exact content and batch ID after a lost reply.
 5. Pass a receipt directly to `evidence.getRevision`. With `includeMetadata: true`, ATIF agent metadata can be available. Missing metadata can be `null`. A source grant is reversible. Subject erasure and Recording or Workflow withdrawal are destructive. A Project key can erase a subject only within its authority.

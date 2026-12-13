@@ -163,20 +163,15 @@ class Capture(_Sync):
         user_id: str,
         user_name: str | None = None,
         setup_test_id: str | None = None,
-        learning_container_ids: Sequence[str] | None = None,
         resume: str | None = None,
     ) -> CaptureToken:
         """Mint a capture token for one of your app's users, from your verified session.
 
         Pass the browser's previous token as ``resume`` to continue its Trajectory. When that
-        Trajectory has closed, or the token is not one this server minted for this user, a new
-        Trajectory starts.
+        Trajectory has closed, or the token is not one this server minted for this user and
+        setup test, a new Trajectory starts.
         """
-        return self._call(
-            self._ops.create_token(
-                user_id, user_name, setup_test_id, learning_container_ids, resume
-            )
-        )
+        return self._call(self._ops.create_token(user_id, user_name, setup_test_id, resume))
 
     def create_setup_outcome(
         self,
@@ -706,14 +701,9 @@ class AsyncCapture(_Async):
         user_id: str,
         user_name: str | None = None,
         setup_test_id: str | None = None,
-        learning_container_ids: Sequence[str] | None = None,
         resume: str | None = None,
     ) -> CaptureToken:
-        return await self._call(
-            self._ops.create_token(
-                user_id, user_name, setup_test_id, learning_container_ids, resume
-            )
-        )
+        return await self._call(self._ops.create_token(user_id, user_name, setup_test_id, resume))
 
     async def create_setup_outcome(
         self,

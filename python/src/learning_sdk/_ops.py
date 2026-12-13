@@ -81,7 +81,6 @@ _WriteMethod = Literal["POST", "PUT", "PATCH", "DELETE"]
 _SHA256 = re.compile(r"[a-f0-9]{64}")
 _TEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 _EVENT_NAME = re.compile(r"[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+")
-_CONTAINER_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _EVIDENCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _EVIDENCE_FORMATS = get_args(EvidenceFormat)
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
@@ -376,15 +375,12 @@ class CaptureOps:
         user_id: str,
         user_name: str | None,
         setup_test_id: str | None,
-        learning_container_ids: Sequence[str] | None,
     ) -> Op[str]:
         body: dict[str, Any] = {"trajectoryId": trajectory_id, "endUserId": user_id}
         if user_name is not None:
             body["appUserName"] = user_name
         if setup_test_id is not None:
             body["setupTestId"] = setup_test_id
-        if learning_container_ids is not None:
-            body["learningContainerIds"] = list(learning_container_ids)
         reply = yield Request("POST", "/api/trajectories/join", body=json.dumps(body))
         if not reply.ok:
             raise refusal(reply)
@@ -456,7 +452,6 @@ class CaptureOps:
         user_id: str,
         user_name: str | None,
         setup_test_id: str | None,
-        learning_container_ids: Sequence[str] | None,
         resume: str | None,
     ) -> Op[CaptureToken]:
         signer = self._core.signer
@@ -473,20 +468,6 @@ class CaptureOps:
             or _SURROGATE.search(user_name)
         ):
             raise invalid_argument("Use a non-empty user_name of at most 255 characters.")
-        if learning_container_ids is not None and (
-            not isinstance(learning_container_ids, Sequence)
-            or isinstance(learning_container_ids, str)
-            or len(learning_container_ids) > 100
-            or any(
-                not isinstance(item, str) or len(item) > 64 or not _CONTAINER_ID.fullmatch(item)
-                for item in learning_container_ids
-            )
-        ):
-            raise invalid_argument("learning_container_ids must be a sequence of up to 100 IDs.")
-        containers = sorted(set(learning_container_ids or ()))
-        membership_digest = _b64url(
-            hashlib.sha256(json.dumps(containers, separators=(",", ":")).encode()).digest()
-        )
         setup_test_digest = (
             None
             if setup_test_id is None
@@ -497,14 +478,11 @@ class CaptureOps:
         resumable = (
             previous is not None
             and previous.setup_test_digest == setup_test_digest
-            and previous.membership_digest == membership_digest
             and now - previous.issued_at < _MAX_RESUME_AGE_MS
         )
         trajectory_id = previous.trajectory_id if previous and resumable else str(uuid.uuid4())
         try:
-            join_token = yield from self._join(
-                trajectory_id, user_id, user_name, setup_test_id, containers or None
-            )
+            join_token = yield from self._join(trajectory_id, user_id, user_name, setup_test_id)
         except LearningError as error:
             stale = error.code in ("TRAJECTORY_CLOSED", "NOT_FOUND") or (
                 error.code == "CONFLICT" and error.server_code == "TRAJECTORY_APP_USER_CONFLICT"
@@ -513,9 +491,7 @@ class CaptureOps:
                 raise
             trajectory_id = str(uuid.uuid4())
             previous = None
-            join_token = yield from self._join(
-                trajectory_id, user_id, user_name, setup_test_id, containers or None
-            )
+            join_token = yield from self._join(trajectory_id, user_id, user_name, setup_test_id)
         payload = CaptureTokenPayload(
             join_token=join_token,
             socket_url=self._core.socket_url,
@@ -524,7 +500,6 @@ class CaptureOps:
             issued_at=previous.issued_at if previous and resumable else now,
             expires_at=now + _JOIN_TOKEN_TTL_MS,
             setup_test_digest=setup_test_digest,
-            membership_digest=membership_digest,
         )
         return CaptureToken(
             token=signer.sign(payload),

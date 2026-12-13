@@ -68,7 +68,7 @@ export async function POST(request: Request) {
 }
 ```
 
-This records a Project Trajectory. For Learning to use live activity, pass `learningContainerIds` from your server's authorized configuration to `createToken`. The Project must also allow the source. Omitting the IDs adds no Learning membership. Changing the selection starts a new Trajectory. Never accept IDs or consent from the browser.
+The Project key determines where Intelligence records the Trajectory. Once your organization enables Learning, Intelligence can use Trajectories that close in that Project during the active period. Withdrawing source access or erasing the app user’s data blocks that evidence.
 
 Start capture once in the browser, for example in your root layout.
 

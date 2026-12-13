@@ -1,3 +1,5 @@
+import base64
+import json
 import time
 import unittest
 import uuid
@@ -18,12 +20,11 @@ PROOF_ID = "44444444-4444-4444-8444-444444444444"
 
 # The npm server package signs the same bytes: tests/server-capture.test.ts checks this token too.
 VECTOR = (
-    "v1.eyJqb2luVG9rZW4iOiJqb2luLTEiLCJzb2NrZXRVcmwiOiJ3c3M6Ly9yZWFsdGltZS5pbnRlbGxpZ2VuY2UuY29waWx"
-    "vdGtpdC5haS9jbGllbnQiLCJ0cmFqZWN0b3J5SWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiL"
-    "CJzZXR1cFRlc3REaWdlc3QiOiI5aUlxRVFidV9rOXJKVEFxblpZOC1yb1V2dF92ck1MREVaWi1RY1ljXy1RIiwibWVtYmV"
-    "yc2hpcERpZ2VzdCI6IkZTSzI3SFBiUFV6WnJDTlphMmU1SG1uY2JOS0RRUTV2MnlPVGhJdGNfbzQiLCJ1c2VyIjoiYnE3S"
-    "XFkVWVaQ0pDQlN1UWVFczdvQSIsImlzc3VlZEF0IjoxNzAwMDAwMDAwMDAwLCJleHBpcmVzQXQiOjE3MDAwMDAwMzAwMDB"
-    "9.UM3Px3RqnZGEu2rIL6hskndVAiZGqvBjH8Oguo7i4yI"
+    "v1.eyJqb2luVG9rZW4iOiJqb2luLTEiLCJzb2NrZXRVcmwiOiJ3c3M6Ly9yZWFsdGltZS5pbnRlbGxpZ2VuY2UuY29"
+    "waWxvdGtpdC5haS9jbGllbnQiLCJ0cmFqZWN0b3J5SWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExM"
+    "TExMTEiLCJzZXR1cFRlc3REaWdlc3QiOiI5aUlxRVFidV9rOXJKVEFxblpZOC1yb1V2dF92ck1MREVaWi1RY1ljXy1"
+    "RIiwidXNlciI6ImJxN0lxZFVlWkNKQ0JTdVFlRXM3b0EiLCJpc3N1ZWRBdCI6MTcwMDAwMDAwMDAwMCwiZXhwaXJlc"
+    "0F0IjoxNzAwMDAwMDMwMDAwfQ.g3KgDpMgz-dz20fRJqLHmFK8rsFUg8fBn3h3x-e05CY"
 )
 
 
@@ -43,23 +44,31 @@ class CaptureTokenTest(unittest.TestCase):
     def test_mints_a_token_for_a_server_generated_trajectory(self) -> None:
         fake = joins()
         before = int(time.time() * 1000)
-        minted = fake.sync().capture.create_token(
-            user_id="user_7", user_name="Ada", learning_container_ids=["container-1"]
-        )
+        minted = fake.sync().capture.create_token(user_id="user_7", user_name="Ada")
         self.assertEqual(uuid.UUID(minted.trajectory_id).version, 4)
+        self.assertEqual(fake.calls[0].headers["authorization"], "Bearer key")
         self.assertEqual(
             body(fake.calls[0]),
             {
                 "trajectoryId": minted.trajectory_id,
                 "endUserId": "user_7",
                 "appUserName": "Ada",
-                "learningContainerIds": ["container-1"],
             },
         )
         payload = decode_capture_token(minted.token)
         assert payload is not None
-        self.assertEqual(payload.join_token, f"join-{minted.trajectory_id}")
-        self.assertEqual(payload.socket_url, "wss://realtime.intelligence.copilotkit.ai/client")
+        wire = minted.token.split(".")[1]
+        self.assertEqual(
+            json.loads(base64.urlsafe_b64decode(wire + "=" * (-len(wire) % 4))),
+            {
+                "joinToken": f"join-{minted.trajectory_id}",
+                "socketUrl": "wss://realtime.intelligence.copilotkit.ai/client",
+                "trajectoryId": minted.trajectory_id,
+                "user": CaptureTokenSigner("key").user_digest("user_7"),
+                "issuedAt": payload.issued_at,
+                "expiresAt": payload.expires_at,
+            },
+        )
         self.assertGreaterEqual(payload.issued_at, before)
         self.assertEqual(payload.expires_at - payload.issued_at, 30_000)
         self.assertEqual(int(minted.expires_at.timestamp() * 1000), payload.expires_at)
@@ -110,30 +119,28 @@ class CaptureTokenTest(unittest.TestCase):
                 self.assertEqual(payload.issued_at, 101_000)
                 self.assertEqual(len(fake.paths()), 3)
 
-    def test_binds_resume_and_setup_outcome_to_the_same_test_and_container_set(self) -> None:
+    def test_binds_resume_and_setup_outcome_to_the_same_test(self) -> None:
         fake = joins()
         fake.routes["POST /api/trajectories/setup-events"] = reply(200, {"proofId": PROOF_ID})
         with fake.sync() as sdk:
             capture = sdk.capture
-            seed = capture.create_token(
-                user_id="u", learning_container_ids=["z", "a", "z"], setup_test_id=TEST_ID
+            seed = capture.create_token(user_id="u", setup_test_id=TEST_ID)
+            self.assertEqual(
+                body(fake.calls[0]),
+                {"trajectoryId": seed.trajectory_id, "endUserId": "u", "setupTestId": TEST_ID},
             )
-            self.assertEqual(body(fake.calls[0])["learningContainerIds"], ["a", "z"])
-            self.assertEqual(body(fake.calls[0])["setupTestId"], TEST_ID)
             continued = capture.create_token(
                 user_id="u",
-                learning_container_ids=["a", "z"],
                 setup_test_id=TEST_ID,
                 resume=seed.token,
             )
             self.assertEqual(continued.trajectory_id, seed.trajectory_id)
-            removed_grant = capture.create_token(
-                user_id="u", setup_test_id=TEST_ID, resume=continued.token
+            other_test = capture.create_token(
+                user_id="u", setup_test_id=str(uuid.uuid4()), resume=continued.token
             )
-            self.assertNotEqual(removed_grant.trajectory_id, seed.trajectory_id)
-            self.assertNotIn("learningContainerIds", body(fake.calls[-1]))
-            ordinary = capture.create_token(user_id="u", resume=removed_grant.token)
-            self.assertNotEqual(ordinary.trajectory_id, removed_grant.trajectory_id)
+            self.assertNotEqual(other_test.trajectory_id, seed.trajectory_id)
+            ordinary = capture.create_token(user_id="u", resume=continued.token)
+            self.assertNotEqual(ordinary.trajectory_id, seed.trajectory_id)
             self.assertNotIn("setupTestId", body(fake.calls[-1]))
             for capture_token, user_id in ((ordinary.token, "u"), (seed.token, "other")):
                 with self.assertRaises(LearningError) as caught:
@@ -237,7 +244,6 @@ class CaptureTokenTest(unittest.TestCase):
                 socket_url="wss://realtime.intelligence.copilotkit.ai/client",
                 trajectory_id="11111111-1111-4111-8111-111111111111",
                 setup_test_digest="9iIqEQbu_k9rJTAqnZY8-roUvt_vrMLDEZZ-QcYc_-Q",
-                membership_digest="FSK27HPbPUzZrCNZa2e5HmncbNKDQQ5v2yOThItc_o4",
                 user=signer.user_digest("user-1"),
                 issued_at=1700000000000,
                 expires_at=1700000030000,

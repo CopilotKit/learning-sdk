@@ -8,8 +8,8 @@ Write notes for the next release under `## Unreleased`. **release / create-pr** 
 
 **Breaking changes for the Project API**
 
-- Use `learningContainerIds` (`learning_container_ids`) in place of `learningSpaceIds` (`learning_space_ids`). Capture tokens bind the user, setup test and authorized memberships. Existing sessions without that binding start a new Trajectory.
-- Use `workflows.listAttempts` and `WorkflowAttempt` in place of `listOccurrences` and `WorkflowOccurrence`. Python uses `list_attempts`. Inspect the current correction, the definition used for assessment and Eval coverage.
+- Browser capture uses the Project key and the app user from your server session. Capture tokens bind the app user and optional setup test to the Trajectory. Intelligence checks the organization’s Learning access and the source’s access before using a closed Trajectory.
+- Use `workflows.listAttempts` and `WorkflowAttempt` to read attempts. Python uses `list_attempts`. Inspect the current correction, the definition used for assessment and Eval coverage.
 - Use `skills.getDraft` (`get_draft`) and `SkillDraft` for editing. Download published ZIPs with `runtime.downloadSkillBundle` (`download_skill_bundle`) for execution.
 - Both server clients now support signed Desktop setup outcomes, Workflow graphs and editing, Recording inspection and withdrawal, versioned Skill edits and recovery, release previews, publication, rollback, destinations, settings and the Insight inbox.
 

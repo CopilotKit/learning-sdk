@@ -9,8 +9,6 @@ export interface CaptureTokenRequest {
   userId: string;
   /** A display name for the user. */
   userName?: string;
-  /** Authorized live evidence memberships. Omit for capture without adding a Learning grant. */
-  learningContainerIds?: readonly string[];
   /**
    * The Desktop setup test ID, from server configuration for one approved test session.
    * Set it only for the intended signed-in tester. Leave it unset for ordinary capture.
@@ -18,7 +16,7 @@ export interface CaptureTokenRequest {
   setupTestId?: string;
   /**
    * The token the browser used before, if any. When it is a token this server minted for the
-   * same user and its Trajectory is still open, the new token continues that Trajectory.
+   * same user and setup test, and its Trajectory is still open, the new token continues it.
    * Anything else is ignored and a new Trajectory starts.
    */
   resume?: string | null;

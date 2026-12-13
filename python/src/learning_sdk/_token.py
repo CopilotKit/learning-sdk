@@ -38,7 +38,6 @@ class CaptureTokenPayload:
     issued_at: int
     expires_at: int
     setup_test_digest: str | None = None
-    membership_digest: str | None = None
 
     def to_wire(self) -> dict[str, Any]:
         return {
@@ -48,11 +47,6 @@ class CaptureTokenPayload:
             **(
                 {"setupTestDigest": self.setup_test_digest}
                 if self.setup_test_digest is not None
-                else {}
-            ),
-            **(
-                {"membershipDigest": self.membership_digest}
-                if self.membership_digest is not None
                 else {}
             ),
             "user": self.user,
@@ -72,9 +66,11 @@ def decode_capture_token(token: object) -> CaptureTokenPayload | None:
         data = json.loads(_unb64url(parts[1]).decode("utf-8"))
         if not isinstance(data, dict):
             return None
-        for key in ("setupTestDigest", "membershipDigest"):
-            if key in data and (not isinstance(data[key], str) or not _DIGEST.fullmatch(data[key])):
-                return None
+        setup_test_digest = data.get("setupTestDigest")
+        if "setupTestDigest" in data and (
+            not isinstance(setup_test_digest, str) or not _DIGEST.fullmatch(setup_test_digest)
+        ):
+            return None
         payload = CaptureTokenPayload(
             join_token=data["joinToken"],
             socket_url=data["socketUrl"],
@@ -82,8 +78,7 @@ def decode_capture_token(token: object) -> CaptureTokenPayload | None:
             user=data["user"],
             issued_at=data["issuedAt"],
             expires_at=data["expiresAt"],
-            setup_test_digest=data.get("setupTestDigest"),
-            membership_digest=data.get("membershipDigest"),
+            setup_test_digest=setup_test_digest,
         )
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         return None

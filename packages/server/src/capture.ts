@@ -52,7 +52,6 @@ export function captureResource(context: Context) {
       body: JSON.stringify({
         trajectoryId,
         endUserId: request.userId,
-        learningContainerIds: request.learningContainerIds,
         ...(request.setupTestId === undefined ? {} : { setupTestId: request.setupTestId }),
         ...(request.userName === undefined ? {} : { appUserName: request.userName }),
       }),
@@ -146,39 +145,23 @@ export function captureResource(context: Context) {
         throw invalidArgument(
           "Use a non-empty userId up to 1024 characters with no surrounding whitespace.",
         );
+      const { userId, userName, setupTestId, resume, signal } = request;
       if (
-        request.userName !== undefined &&
-        (typeof request.userName !== "string" ||
-          !request.userName.trim() ||
-          request.userName.trim().length > 255)
+        userName !== undefined &&
+        (typeof userName !== "string" || !userName.trim() || userName.trim().length > 255)
       )
         throw invalidArgument("userName must be 1 to 255 characters.");
-      const testId = request.setupTestId;
-      if (testId !== undefined && (typeof testId !== "string" || !setupTestIdSchema.test(testId)))
-        throw invalidArgument("setupTestId must be the UUID from Desktop setup.");
-      const ids = request.learningContainerIds;
       if (
-        ids !== undefined &&
-        (!Array.isArray(ids) ||
-          ids.length > 100 ||
-          ids.some(
-            (id) =>
-              typeof id !== "string" || id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id),
-          ))
+        setupTestId !== undefined &&
+        (typeof setupTestId !== "string" || !setupTestIdSchema.test(setupTestId))
       )
-        throw invalidArgument("Use up to 100 valid Learning container IDs.");
-      const memberships = ids?.length ? [...new Set(ids)].sort() : undefined;
-      const input = { ...request, learningContainerIds: memberships };
-      const setupTestDigest = testId === undefined ? undefined : await digest(testId);
-      const membershipDigest = await digest(JSON.stringify(memberships ?? []));
+        throw invalidArgument("setupTestId must be the UUID from Desktop setup.");
+      const input = { userId, userName, setupTestId, signal };
+      const setupTestDigest = setupTestId === undefined ? undefined : await digest(setupTestId);
       const now = Date.now();
-      const previous =
-        typeof input.resume === "string"
-          ? await signer.verify(input.resume, input.userId)
-          : undefined;
+      const previous = typeof resume === "string" ? await signer.verify(resume, userId) : undefined;
       const resumable =
         previous !== undefined &&
-        previous.membershipDigest === membershipDigest &&
         previous.setupTestDigest === setupTestDigest &&
         now - previous.issuedAt < MAX_RESUME_AGE_MS;
 
@@ -203,8 +186,7 @@ export function captureResource(context: Context) {
         socketUrl: context.socketUrl,
         trajectoryId,
         ...(setupTestDigest === undefined ? {} : { setupTestDigest }),
-        membershipDigest,
-        user: await signer.userDigest(input.userId),
+        user: await signer.userDigest(userId),
         issuedAt: trajectoryId === previous?.trajectoryId ? previous.issuedAt : now,
         expiresAt: now + JOIN_TOKEN_TTL_MS,
       };

@@ -26,17 +26,20 @@ it("mints a token with a server-generated Trajectory and the gateway endpoint in
   });
   expect(minted.trajectoryId).toMatch(uuid);
   expect(calls).toHaveLength(1);
+  expect(calls[0]?.headers.get("authorization")).toBe("Bearer key");
   expect(calls[0]?.body).toEqual({
     trajectoryId: minted.trajectoryId,
     endUserId: "user_7",
     appUserName: "Ada",
   });
   const payload = decodeCaptureToken(minted.token);
-  expect(payload).toMatchObject({
-    membershipDigest: "T1PNoYwrqgwDVLtfmj7L5e0Sq02OEbqHPC8RFhICuUU",
+  expect(payload).toEqual({
     joinToken: `join-${minted.trajectoryId}`,
     socketUrl: "wss://realtime.intelligence.copilotkit.ai/client",
     trajectoryId: minted.trajectoryId,
+    user: await createCaptureTokenSigner("key").userDigest("user_7"),
+    issuedAt: expect.any(Number),
+    expiresAt: minted.expiresAt.getTime(),
   });
   expect(minted.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 30_000);
 });
@@ -146,16 +149,21 @@ it("starts a new Trajectory for another user's token, a forged token or another 
   const forgedPayload = Buffer.from(
     JSON.stringify({ ...decodeCaptureToken(mine.token), trajectoryId: "chosen-by-browser" }),
   ).toString("base64url");
+  const foreign = await other.capture.createToken({ userId: "user_7" });
   const candidates = [
-    { userId: "user_8", resume: mine.token },
-    { userId: "user_7", resume: `${head}.${forgedPayload}.${signature}` },
-    { userId: "user_7", resume: (await other.capture.createToken({ userId: "user_7" })).token },
-    { userId: "user_7", resume: "garbage" },
-    { userId: "user_7", resume: "" },
+    { userId: "user_8", resume: mine.token, refused: mine.trajectoryId },
+    {
+      userId: "user_7",
+      resume: `${head}.${forgedPayload}.${signature}`,
+      refused: "chosen-by-browser",
+    },
+    { userId: "user_7", resume: foreign.token, refused: foreign.trajectoryId },
+    { userId: "user_7", resume: "garbage", refused: mine.trajectoryId },
+    { userId: "user_7", resume: "", refused: mine.trajectoryId },
   ];
-  for (const request of candidates) {
-    const next = await learning.capture.createToken(request);
-    expect(next.trajectoryId).not.toBe(mine.trajectoryId);
+  for (const { userId, resume, refused } of candidates) {
+    const next = await learning.capture.createToken({ userId, resume });
+    expect(next.trajectoryId).not.toBe(refused);
     expect(next.trajectoryId).toMatch(uuid);
   }
 });
@@ -204,7 +212,7 @@ it("refuses an access token, a missing user and a bad join reply", async () => {
 
 // The Python package signs the same bytes: python/tests/test_capture.py checks this token too.
 const VECTOR =
-  "v1.eyJqb2luVG9rZW4iOiJqb2luLTEiLCJzb2NrZXRVcmwiOiJ3c3M6Ly9yZWFsdGltZS5pbnRlbGxpZ2VuY2UuY29waWxvdGtpdC5haS9jbGllbnQiLCJ0cmFqZWN0b3J5SWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJzZXR1cFRlc3REaWdlc3QiOiI5aUlxRVFidV9rOXJKVEFxblpZOC1yb1V2dF92ck1MREVaWi1RY1ljXy1RIiwibWVtYmVyc2hpcERpZ2VzdCI6IkZTSzI3SFBiUFV6WnJDTlphMmU1SG1uY2JOS0RRUTV2MnlPVGhJdGNfbzQiLCJ1c2VyIjoiYnE3SXFkVWVaQ0pDQlN1UWVFczdvQSIsImlzc3VlZEF0IjoxNzAwMDAwMDAwMDAwLCJleHBpcmVzQXQiOjE3MDAwMDAwMzAwMDB9.UM3Px3RqnZGEu2rIL6hskndVAiZGqvBjH8Oguo7i4yI";
+  "v1.eyJqb2luVG9rZW4iOiJqb2luLTEiLCJzb2NrZXRVcmwiOiJ3c3M6Ly9yZWFsdGltZS5pbnRlbGxpZ2VuY2UuY29waWxvdGtpdC5haS9jbGllbnQiLCJ0cmFqZWN0b3J5SWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJzZXR1cFRlc3REaWdlc3QiOiI5aUlxRVFidV9rOXJKVEFxblpZOC1yb1V2dF92ck1MREVaWi1RY1ljXy1RIiwidXNlciI6ImJxN0lxZFVlWkNKQ0JTdVFlRXM3b0EiLCJpc3N1ZWRBdCI6MTcwMDAwMDAwMDAwMCwiZXhwaXJlc0F0IjoxNzAwMDAwMDMwMDAwfQ.g3KgDpMgz-dz20fRJqLHmFK8rsFUg8fBn3h3x-e05CY";
 
 it("signs capture tokens byte for byte like the Python package", async () => {
   const signer = createCaptureTokenSigner("cpk_test_key");
@@ -213,7 +221,6 @@ it("signs capture tokens byte for byte like the Python package", async () => {
     socketUrl: "wss://realtime.intelligence.copilotkit.ai/client",
     trajectoryId: "11111111-1111-4111-8111-111111111111",
     setupTestDigest: "9iIqEQbu_k9rJTAqnZY8-roUvt_vrMLDEZZ-QcYc_-Q",
-    membershipDigest: "FSK27HPbPUzZrCNZa2e5HmncbNKDQQ5v2yOThItc_o4",
     user: await signer.userDigest("user-1"),
     issuedAt: 1700000000000,
     expiresAt: 1700000030000,
@@ -221,37 +228,5 @@ it("signs capture tokens byte for byte like the Python package", async () => {
   expect(token).toBe(VECTOR);
   expect(await signer.verify(VECTOR, "user-1")).toBeDefined();
   expect(await signer.verify(VECTOR, "user-2")).toBeUndefined();
-});
-
-it("continues only within the same set of authorized Learning memberships", async () => {
-  const { fetch, calls } = intelligence();
-  const { capture } = createLearningSdk({ apiKey: "key", fetch });
-  const userId = "tester";
-  const first = await capture.createToken({
-    userId,
-    learningContainerIds: ["reviews", "other", "reviews"],
-  });
-  expect(calls[0]?.body).toMatchObject({ learningContainerIds: ["other", "reviews"] });
-  const same = await capture.createToken({
-    userId,
-    learningContainerIds: ["other", "reviews"],
-    resume: first.token,
-  });
-  const changed = await capture.createToken({
-    userId,
-    learningContainerIds: ["reviews"],
-    resume: same.token,
-  });
-  const plain = await capture.createToken({ userId, resume: changed.token });
-  expect(same.trajectoryId).toBe(first.trajectoryId);
-  expect(changed.trajectoryId).not.toBe(first.trajectoryId);
-  expect(plain.trajectoryId).not.toBe(changed.trajectoryId);
-  expect(calls.at(-1)?.body).not.toHaveProperty("learningContainerIds");
-  expect(decodeCaptureToken(first.token)).not.toHaveProperty("learningContainerIds");
-  for (const ids of [["bad id"], ["a".repeat(65)], Array(101).fill("valid")]) {
-    await expect(capture.createToken({ userId, learningContainerIds: ids })).rejects.toMatchObject({
-      code: "INVALID_ARGUMENT",
-    });
-  }
-  expect(calls).toHaveLength(4);
+  expect(await createCaptureTokenSigner("other").verify(VECTOR, "user-1")).toBeUndefined();
 });

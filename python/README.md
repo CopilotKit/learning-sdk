@@ -49,7 +49,7 @@ def learning_token():
     return minted.token, 200, {"cache-control": "no-store"}
 ```
 
-For live Learning, set `learning_container_ids` from your authorized server configuration. Omitting them records a Project Trajectory without assigning it to Learning. The Project must also allow the source. A resume works across Node and Python when the key, app user, memberships and setup test match.
+The Project key determines where Intelligence records the Trajectory. Once your organization enables Learning, Intelligence can use Trajectories that close in that Project during the active period. Withdrawing source access or erasing the app user’s data blocks that evidence. A resume works across Node and Python when the Project key, app user and setup test match.
 
 For a Desktop setup test, pass `setup_test_id` from server configuration only for the intended test session. After saving the action, register its result on the server.
 
