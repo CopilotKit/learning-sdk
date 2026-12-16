@@ -7,6 +7,13 @@ import { fakeIntelligence, ROOT } from "./support/fake-intelligence";
 
 afterEach(() => vi.restoreAllMocks());
 
+const { version } = JSON.parse(
+  readFileSync(new URL("../packages/core/package.json", import.meta.url), "utf8"),
+);
+/** The X-Learning-SDK format Intelligence accepts (app-api learning-client-headers.ts). */
+const SDK_HEADER =
+  /^(learning-sdk-js|learning-sdk-py)\/(\d{1,6}\.\d{1,6}\.\d{1,6}[0-9A-Za-z.+-]{0,40})$/;
+
 const workflows = {
   items: [{ workflowId: "checkout", version: 1, acceptance: "accepted" }],
   nextCursor: null,
@@ -25,6 +32,20 @@ it("needs only an API key: managed URLs and a one-time Project lookup", async ()
     `https://api.intelligence.copilotkit.ai${ROOT}/learning/workflows`,
   ]);
   for (const call of calls) expect(call.headers.get("authorization")).toBe("Bearer key_1");
+});
+
+it("names the SDK and its package version in X-Learning-SDK on every request", async () => {
+  const { fetch, calls } = fakeIntelligence({
+    [`GET ${ROOT}/learning/workflows`]: () => Response.json(workflows),
+  });
+  await createLearningSdk({ apiKey: "key_1", fetch }).workflows.list();
+  expect(calls).toHaveLength(2);
+  for (const call of calls) {
+    const header = call.headers.get("x-learning-sdk");
+    expect(header).toBe(`learning-sdk-js/${version}`);
+    expect(header).toMatch(SDK_HEADER);
+    expect(header?.length).toBeLessThanOrEqual(128);
+  }
 });
 
 it("skips the lookup when the IDs are passed, and retries a lookup that failed", async () => {

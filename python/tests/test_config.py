@@ -1,5 +1,7 @@
+import re
 import unittest
 import warnings
+from importlib.metadata import version
 
 import httpx
 from fake import ROOT, Fake, reply
@@ -9,6 +11,11 @@ from learning_sdk import (
     MANAGED_API_URL,
     LearningError,
     LearningSdk,
+)
+
+# The X-Learning-SDK format Intelligence accepts (app-api learning-client-headers.ts).
+SDK_HEADER = re.compile(
+    r"(learning-sdk-js|learning-sdk-py)/(\d{1,6}\.\d{1,6}\.\d{1,6}[0-9A-Za-z.+-]{0,40})"
 )
 
 
@@ -70,6 +77,18 @@ class ConfigTest(unittest.TestCase):
         )
         self.assertEqual(f"https://{fake.calls[0].url.host}", MANAGED_API_URL)
         self.assertEqual(fake.calls[0].headers["authorization"], "Bearer key")
+
+    def test_names_the_sdk_and_its_version_on_every_request(self) -> None:
+        empty = reply(200, {"items": [], "nextCursor": None})
+        fake = Fake({f"GET {ROOT}/learning/workflows": empty})
+        with fake.sync() as learning:
+            learning.workflows.list()
+        self.assertEqual(len(fake.calls), 2)
+        for call in fake.calls:
+            header = call.headers["x-learning-sdk"]
+            self.assertEqual(header, f"learning-sdk-py/{version('learning-sdk')}")
+            self.assertRegex(header, SDK_HEADER)
+            self.assertLessEqual(len(header), 128)
 
     def test_retries_a_failed_project_lookup(self) -> None:
         answers = iter([reply(503), reply(200, {"organizationId": "org_1", "projectId": "42"})])

@@ -42,6 +42,7 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual((got.revision_id, got.event_count), ("r1", 3))
         sent = fake.calls[-1]
         self.assertEqual(sent.headers["idempotency-key"], "batch-1")
+        self.assertTrue(sent.headers["x-learning-sdk"].startswith("learning-sdk-py/"))
         self.assertEqual(
             body(sent),
             {
