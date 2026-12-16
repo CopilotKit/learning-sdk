@@ -1,6 +1,10 @@
 import { isOversized, parseBoundedJson, readBoundedBytes } from "./bounded-json.js";
 import { serverEndpoint } from "./endpoint.js";
 import { LearningError, type LearningErrorCode } from "./errors.js";
+import { SDK_VERSION } from "./version.js";
+
+/** Tells Intelligence which SDK build sent a request. It reads `learning-sdk-js/<version>`. */
+export const SDK_HEADER = { "x-learning-sdk": `learning-sdk-js/${SDK_VERSION}` } as const;
 
 /** A static token, or a function that returns the current one before every request. */
 export type TokenSource = string | (() => string | Promise<string>);
@@ -101,6 +105,7 @@ export function createHttp(config: HttpConfig): Http {
           headers: {
             authorization: `Bearer ${bearer}`,
             accept: "application/json",
+            ...SDK_HEADER,
             ...(operation.body === undefined ? {} : { "content-type": "application/json" }),
             ...operation.headers,
           },

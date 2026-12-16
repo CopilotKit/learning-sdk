@@ -13,6 +13,7 @@ import {
   pythonVersion,
   readJson,
   releaseChangelog,
+  sdkVersion,
 } from "../scripts/release/lib.mjs";
 
 describe("bumpVersion", () => {
@@ -117,6 +118,12 @@ describe("releaseChangelog", () => {
 describe("the repository", () => {
   it("keeps every package and the Python project at one version", () => {
     expect(assertVersionsAgree()).toBe(readJson("package.json").version);
+  });
+
+  it("keeps the JavaScript SDK_VERSION constant at the package version", () => {
+    expect(sdkVersion()).toBe(readJson("packages/core/package.json").version);
+    expect(sdkVersion('export const SDK_VERSION = "1.2.3-canary.4";\n')).toBe("1.2.3-canary.4");
+    expect(() => sdkVersion("export const VERSION = 1;\n")).toThrow(/SDK_VERSION/);
   });
 
   it("publishes every public workspace package, dependencies first", () => {

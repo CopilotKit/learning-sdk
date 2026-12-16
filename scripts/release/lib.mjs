@@ -23,6 +23,8 @@ export const NPM_PACKAGES = [
 export const PYTHON_NAME = "learning-sdk";
 export const PYPROJECT = "python/pyproject.toml";
 export const CHANGELOG = "CHANGELOG.md";
+// The version the JavaScript SDK reports in its X-Learning-SDK request header.
+export const SDK_VERSION_FILE = "packages/core/src/version.ts";
 
 const STABLE = /^(\d+)\.(\d+)\.(\d+)$/;
 
@@ -72,13 +74,22 @@ export function currentVersion() {
   return readJson("package.json").version;
 }
 
+const SDK_VERSION_LINE = /^export const SDK_VERSION = "([^"]*)";$/m;
+
+export function sdkVersion(text = readFileSync(join(ROOT, SDK_VERSION_FILE), "utf8")) {
+  const match = SDK_VERSION_LINE.exec(text);
+  if (!match) throw new Error(`${SDK_VERSION_FILE} has no SDK_VERSION line.`);
+  return match[1];
+}
+
 export function pythonVersion(text = readFileSync(join(ROOT, PYPROJECT), "utf8")) {
   const match = /^version = "([^"]+)"$/m.exec(text);
   if (!match) throw new Error(`${PYPROJECT} has no version line.`);
   return match[1];
 }
 
-// Writes `version` into the root manifest, every npm package and the Python project. The npm
+// Writes `version` into the root manifest, every npm package, the JavaScript SDK_VERSION constant
+// and the Python project. The npm
 // version may carry a prerelease suffix. The Python project is left alone in that case, because
 // a canary goes to npm only.
 export function setVersion(version) {
@@ -87,6 +98,11 @@ export function setVersion(version) {
     manifest.version = version;
     writeJson(path, manifest);
   }
+  const sdk = join(ROOT, SDK_VERSION_FILE);
+  writeFileSync(
+    sdk,
+    readFileSync(sdk, "utf8").replace(SDK_VERSION_LINE, `export const SDK_VERSION = "${version}";`),
+  );
   if (isStable(version)) {
     const path = join(ROOT, PYPROJECT);
     const text = readFileSync(path, "utf8");
@@ -99,7 +115,10 @@ export function setVersion(version) {
 export function assertVersionsAgree() {
   const version = currentVersion();
   const drift = NPM_PACKAGES.map((p) => [p.name, readJson(`${p.dir}/package.json`).version])
-    .concat([[`${PYTHON_NAME} (Python)`, pythonVersion()]])
+    .concat([
+      [`${PYTHON_NAME} (Python)`, pythonVersion()],
+      [SDK_VERSION_FILE, sdkVersion()],
+    ])
     .filter(([, v]) => v !== version);
   if (drift.length > 0) {
     const list = drift.map(([name, v]) => `${name}@${v}`).join(", ");

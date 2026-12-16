@@ -29,6 +29,7 @@ it("submits a batch with the batch ID as Idempotency-Key and userId as endUserId
   expect(await learning.evidence.submit(batch)).toEqual(receipt);
   const call = calls.at(-1);
   expect(call?.headers.get("idempotency-key")).toBe("attempt:1");
+  expect(call?.headers.get("x-learning-sdk")).toMatch(/^learning-sdk-js\/\d+\.\d+\.\d+/);
   expect(call?.body).toEqual({
     trajectoryId: "session:1",
     endUserId: "user_7",

@@ -59,6 +59,7 @@ class AsyncClientTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await learning.workflows.get("w1")).workflow_id, "w1")
         self.assertEqual(fake.calls[0].headers["authorization"], "Bearer fresh")
+        self.assertTrue(fake.calls[0].headers["x-learning-sdk"].startswith("learning-sdk-py/"))
 
     async def test_raises_learning_errors(self) -> None:
         fake = Fake({f"GET {WORKFLOWS}/w1": reply(429, {"code": "RATE_LIMITED"})})

@@ -5,6 +5,8 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _distribution_version
 from typing import Any, Literal, Union
 from urllib.parse import quote, urlsplit
 
@@ -17,6 +19,21 @@ _TOKEN = re.compile(r"[\x21-\x7e]+")
 _SERVER_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 _REQUEST_ID = re.compile(r"[\x21-\x7e]{1,128}")
 _NOT_ENTITLED = re.compile(r"(^|_)(LICENSE|ENTITLEMENT|NOT_ENABLED)(_|$)")
+
+
+def _sdk_header() -> dict[str, str]:
+    """Tells Intelligence which SDK build sent a request: ``learning-sdk-py/<version>``.
+
+    The version is the installed distribution's own. Without package metadata (source not
+    installed) the header is left out, because a wrong version would mislabel the request.
+    """
+    try:
+        return {"x-learning-sdk": f"learning-sdk-py/{_distribution_version('learning-sdk')}"}
+    except PackageNotFoundError:
+        return {}
+
+
+SDK_HEADER = _sdk_header()
 
 TokenSource = Union[str, Callable[[], str]]
 """A static token, or a function that returns the current one before every request."""
@@ -153,7 +170,7 @@ def _url(base: str, request: Request) -> tuple[str, dict[str, str]]:
 
 
 def _headers(token: str, request: Request) -> dict[str, str]:
-    headers = {"authorization": f"Bearer {token}", "accept": "application/json"}
+    headers = {"authorization": f"Bearer {token}", "accept": "application/json", **SDK_HEADER}
     if request.body is not None:
         headers["content-type"] = "application/json"
     headers.update(request.headers)
