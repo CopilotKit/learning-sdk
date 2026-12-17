@@ -2,164 +2,94 @@ from __future__ import annotations
 
 import re
 import warnings
-from collections.abc import AsyncIterator, Generator, Iterator, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, Callable, Generic, Literal, TypeVar
+from typing import Literal
 
 import httpx
 
+from ._delivery import (
+    AsyncDestinations,
+    AsyncReleases,
+    AsyncRuntime,
+    AsyncSettings,
+    Destinations,
+    Releases,
+    Runtime,
+    Settings,
+)
 from ._errors import LearningError
-from ._http import AsyncTokenSource, AsyncTransport, SyncTransport, TokenSource, endpoint
+from ._evals import AsyncEvals, Evals
+from ._http import (
+    AsyncTokenSource,
+    AsyncTransport,
+    SyncTransport,
+    TokenSource,
+    endpoint,
+)
 from ._ops import (
     MANAGED_API_URL,
     MANAGED_WS_URL,
+    AttemptsOps,
     CaptureOps,
     Core,
     EvidenceOps,
     GraphOps,
+    InboxOps,
     InsightsOps,
-    Loader,
-    Op,
-    PageData,
     SkillsOps,
     SourcesOps,
     TrajectoriesOps,
     UsersOps,
     WorkflowsOps,
 )
+from ._recordings import AsyncOperations, AsyncRecordings, Operations, Recordings
+from ._resources import AsyncPageRequest, Page, _Async, _Sync
 from ._types import (
+    AttemptCorrection,
+    AttemptCorrectionReceipt,
+    CaptureSetupField,
+    CaptureSetupOutcome,
     CaptureToken,
+    Completion,
+    Correction,
     EvidenceEvent,
+    EvidenceEventDetail,
     EvidenceFormat,
     EvidenceRange,
     EvidenceReceipt,
     EvidenceRevision,
     GraphEntry,
+    InboxInsight,
+    InboxInsightDetail,
     Insight,
+    InsightInboxCounts,
+    InsightReadState,
     RevisionRef,
-    Skill,
+    SkillChange,
+    SkillChangeDetail,
     SkillCheckpoint,
+    SkillDraft,
+    SkillDraftMarker,
+    SkillDraftSummary,
+    SkillEditReceipt,
     Source,
     SourceAccess,
     Trajectory,
     TrajectoryAtif,
     TrajectoryEvent,
     Workflow,
+    WorkflowAcceptance,
+    WorkflowAttempt,
+    WorkflowCapability,
     WorkflowCitation,
+    WorkflowGraph,
     WorkflowMetrics,
-    WorkflowOccurrence,
+    WorkflowOrigin,
+    WorkflowReceipt,
 )
 
-T = TypeVar("T")
 _Outcome = Literal["complete", "incomplete", "unknown", "unassessed"]
-
-
-def _run(transport: SyncTransport, op: Op[T]) -> T:
-    try:
-        request = next(op)
-        while True:
-            request = op.send(transport.send(request))
-    except StopIteration as done:
-        return done.value  # type: ignore[no-any-return]
-    finally:
-        op.close()
-
-
-async def _arun(transport: AsyncTransport, op: Op[T]) -> T:
-    try:
-        request = next(op)
-        while True:
-            request = op.send(await transport.send(request))
-    except StopIteration as done:
-        return done.value  # type: ignore[no-any-return]
-    finally:
-        op.close()
-
-
-def _repeat() -> LearningError:
-    return LearningError("INVALID_RESPONSE", detail="A page cursor repeated.")
-
-
-class Page(Generic[T]):
-    """One page of a list. Iterating it yields every item on this page and every later one.
-
-    ``revision`` is set on Project Graph pages, and ``source`` on Workflow citation pages.
-    """
-
-    def __init__(
-        self, data: PageData[T], load: Loader[T], run: Callable[[Op[PageData[T]]], PageData[T]]
-    ) -> None:
-        self.items: list[T] = data.items
-        self.next_cursor: str | None = data.next_cursor
-        self.revision: int | None = data.extra.get("revision")
-        self.source: RevisionRef | None = data.extra.get("source")
-        self._data = data
-        self._load = load
-        self._run = run
-
-    def __iter__(self) -> Iterator[T]:
-        yield from self.items
-        seen: set[str] = set()
-        cursor = self.next_cursor
-        while cursor is not None:
-            if cursor in seen:
-                raise _repeat()
-            seen.add(cursor)
-            page = self._run(self._load(cursor, self._data))
-            yield from page.items
-            cursor = page.next_cursor
-
-    def __repr__(self) -> str:
-        return f"Page(items={self.items!r}, next_cursor={self.next_cursor!r})"
-
-
-class AsyncPage(Generic[T]):
-    """One page of a list, from the async client. ``async for`` walks every later page too."""
-
-    def __init__(self, data: PageData[T], request: AsyncPageRequest[T]) -> None:
-        self.items: list[T] = data.items
-        self.next_cursor: str | None = data.next_cursor
-        self.revision: int | None = data.extra.get("revision")
-        self.source: RevisionRef | None = data.extra.get("source")
-        self._data = data
-        self._request = request
-
-    def __aiter__(self) -> AsyncIterator[T]:
-        return self._request._walk(self._data)
-
-
-class AsyncPageRequest(Generic[T]):
-    """Await it for one page, or ``async for`` it for every item on every page."""
-
-    def __init__(self, transport: AsyncTransport, load: Loader[T], cursor: str | None) -> None:
-        self._transport = transport
-        self._load = load
-        self._cursor = cursor
-
-    async def _first(self) -> AsyncPage[T]:
-        return AsyncPage(await _arun(self._transport, self._load(self._cursor, None)), self)
-
-    def __await__(self) -> Generator[Any, None, AsyncPage[T]]:
-        return self._first().__await__()
-
-    def __aiter__(self) -> AsyncIterator[T]:
-        return self._walk(None)
-
-    async def _walk(self, first: PageData[T] | None) -> AsyncIterator[T]:
-        seen: set[str] = set()
-        if first is None:
-            first = await _arun(self._transport, self._load(self._cursor, None))
-        for item in first.items:
-            yield item
-        cursor = first.next_cursor
-        while cursor is not None:
-            if cursor in seen:
-                raise _repeat()
-            seen.add(cursor)
-            page = await _arun(self._transport, self._load(cursor, first))
-            for item in page.items:
-                yield item
-            cursor = page.next_cursor
 
 
 # ---------------------------------------------------------------------------------------------
@@ -185,11 +115,15 @@ def _configure(
         raise LearningError("INVALID_CONFIG", detail="The API key is invalid.")
     if (organization_id is None) != (project_id is None):
         raise LearningError(
-            "INVALID_CONFIG", detail="Pass both organization_id and project_id, or neither."
+            "INVALID_CONFIG",
+            detail="Pass both organization_id and project_id, or neither.",
         )
+    if any(value in ("", ".", "..") for value in (organization_id, project_id)):
+        raise LearningError("INVALID_CONFIG", detail="Use valid organization_id and project_id.")
     if access_token is not None and organization_id is None:
         raise LearningError(
-            "INVALID_CONFIG", detail="An access token needs organization_id and project_id."
+            "INVALID_CONFIG",
+            detail="An access token needs organization_id and project_id.",
         )
     if (api_url is None) != (ws_url is None):
         warnings.warn(
@@ -218,20 +152,6 @@ def _configure(
 # Sync client
 
 
-class _Sync:
-    def __init__(self, transport: SyncTransport) -> None:
-        self._transport = transport
-
-    def _call(self, op: Op[T]) -> T:
-        return _run(self._transport, op)
-
-    def _page(self, load: Loader[T], cursor: str | None) -> Page[T]:
-        def run(op: Op[PageData[T]]) -> PageData[T]:
-            return _run(self._transport, op)
-
-        return Page(run(load(cursor, None)), load, run)
-
-
 class Capture(_Sync):
     def __init__(self, transport: SyncTransport, core: Core) -> None:
         super().__init__(transport)
@@ -242,16 +162,34 @@ class Capture(_Sync):
         *,
         user_id: str,
         user_name: str | None = None,
-        learning_space_ids: Sequence[str] | None = None,
+        setup_test_id: str | None = None,
         resume: str | None = None,
     ) -> CaptureToken:
         """Mint a capture token for one of your app's users, from your verified session.
 
         Pass the browser's previous token as ``resume`` to continue its Trajectory. When that
-        Trajectory has closed, or the token is not one this server minted for this user, a new
-        Trajectory starts.
+        Trajectory has closed, or the token is not one this server minted for this user and
+        setup test, a new Trajectory starts.
         """
-        return self._call(self._ops.create_token(user_id, user_name, learning_space_ids, resume))
+        return self._call(self._ops.create_token(user_id, user_name, setup_test_id, resume))
+
+    def create_setup_outcome(
+        self,
+        *,
+        user_id: str,
+        capture_token: str,
+        event_name: str,
+        fields: Mapping[str, CaptureSetupField],
+    ) -> CaptureSetupOutcome:
+        """Register the saved outcome for this Desktop setup capture."""
+        return self._call(
+            self._ops.create_setup_outcome(
+                user_id=user_id,
+                capture_token=capture_token,
+                event_name=event_name,
+                fields=fields,
+            )
+        )
 
 
 class Evidence(_Sync):
@@ -293,20 +231,30 @@ class Evidence(_Sync):
     ) -> Page[EvidenceRevision]:
         return self._page(self._ops.list_revisions(trajectory_id, thread_id, limit), cursor)
 
-    def get_revision(self, revision: RevisionRef) -> EvidenceRevision:
-        return self._call(self._ops.get_revision(revision))
+    def get_revision(
+        self, revision: RevisionRef, *, include_metadata: bool = False
+    ) -> EvidenceRevision:
+        return self._call(self._ops.get_revision(revision, include_metadata))
 
     def list_ranges(
-        self, revision: RevisionRef, *, limit: int | None = None, cursor: str | None = None
+        self,
+        revision: RevisionRef,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
     ) -> Page[EvidenceRange]:
         return self._page(self._ops.list_ranges(revision, limit), cursor)
 
     def list_events(
-        self, revision: RevisionRef, *, limit: int | None = None, cursor: str | None = None
+        self,
+        revision: RevisionRef,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
     ) -> Page[EvidenceEvent]:
         return self._page(self._ops.list_events(revision, limit), cursor)
 
-    def get_event(self, revision: RevisionRef, event_id: str) -> EvidenceEvent:
+    def get_event(self, revision: RevisionRef, event_id: str) -> EvidenceEventDetail:
         return self._call(self._ops.get_event(revision, event_id))
 
 
@@ -348,16 +296,37 @@ class Workflows(_Sync):
         super().__init__(transport)
         self._ops = WorkflowsOps(core)
 
-    def list(self, *, limit: int | None = None, cursor: str | None = None) -> Page[Workflow]:
-        return self._page(self._ops.list(limit), cursor)
+    def list(
+        self,
+        *,
+        search: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Page[Workflow]:
+        return self._page(self._ops.list(search, limit), cursor)
 
     def get(self, workflow_id: str) -> Workflow:
         return self._call(self._ops.get(workflow_id))
 
-    def list_occurrences(
-        self, workflow_id: str, *, limit: int | None = None, cursor: str | None = None
-    ) -> Page[WorkflowOccurrence]:
-        return self._page(self._ops.list_occurrences(workflow_id, limit), cursor)
+    def get_acceptance(self, workflow_id: str) -> WorkflowAcceptance:
+        return self._call(self._ops.get_acceptance(workflow_id))
+
+    def get_graph(self, workflow_id: str) -> WorkflowGraph:
+        return self._call(self._ops.get_graph(workflow_id))
+
+    def list_attempts(
+        self,
+        workflow_id: str,
+        *,
+        inclusion: Literal["included", "excluded"] | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Page[WorkflowAttempt]:
+        return self._page(
+            self._ops.list_attempts(workflow_id, inclusion, start, end, limit), cursor
+        )
 
     def list_citations(
         self, workflow_id: str, *, limit: int | None = None, cursor: str | None = None
@@ -373,6 +342,127 @@ class Workflows(_Sync):
         bucket: Literal["day"] | None = None,
     ) -> WorkflowMetrics:
         return self._call(self._ops.get_metrics(workflow_id, start, end, bucket))
+
+    def create(
+        self,
+        *,
+        name: str,
+        description: str,
+        outcome: str,
+        idempotency_key: str,
+        origin: Literal["description", "recording"] = "description",
+        conditions: Sequence[str] = (),
+        human_decisions: Sequence[str] = (),
+        capabilities: Sequence[WorkflowCapability] = (),
+        source: RevisionRef | None = None,
+        workflow_id: str | None = None,
+    ) -> WorkflowReceipt:
+        return self._call(
+            self._ops.create(
+                name=name,
+                description=description,
+                outcome=outcome,
+                origin=origin,
+                conditions=conditions,
+                human_decisions=human_decisions,
+                capabilities=capabilities,
+                source=source,
+                workflow_id=workflow_id,
+                idempotency_key=idempotency_key,
+            )
+        )
+
+    def save(
+        self,
+        workflow_id: str,
+        *,
+        name: str,
+        description: str,
+        outcome: str,
+        origin: WorkflowOrigin,
+        conditions: Sequence[str],
+        human_decisions: Sequence[str],
+        capabilities: Sequence[WorkflowCapability],
+        expected_version: int,
+        idempotency_key: str,
+        source: RevisionRef | None = None,
+    ) -> WorkflowReceipt:
+        return self._call(
+            self._ops.save(
+                workflow_id,
+                name=name,
+                description=description,
+                outcome=outcome,
+                origin=origin,
+                conditions=conditions,
+                human_decisions=human_decisions,
+                capabilities=capabilities,
+                source=source,
+                expected_version=expected_version,
+                idempotency_key=idempotency_key,
+            )
+        )
+
+    def withdraw(self, workflow_id: str, *, expected_version: int, idempotency_key: str) -> None:
+        self._call(self._ops.withdraw(workflow_id, expected_version, idempotency_key))
+
+    def set_acceptance(
+        self,
+        workflow_id: str,
+        *,
+        acceptance: Literal["accepted", "dismissed"],
+        expected_version: int,
+        idempotency_key: str,
+    ) -> WorkflowReceipt:
+        return self._call(
+            self._ops.set_acceptance(workflow_id, acceptance, expected_version, idempotency_key)
+        )
+
+    def merge(
+        self,
+        workflow_id: str,
+        *,
+        destination_workflow_id: str,
+        expected_version: int,
+        idempotency_key: str,
+    ) -> WorkflowReceipt:
+        return self._call(
+            self._ops.merge(workflow_id, destination_workflow_id, expected_version, idempotency_key)
+        )
+
+
+class Attempts(_Sync):
+    def __init__(self, transport: SyncTransport, core: Core) -> None:
+        super().__init__(transport)
+        self._ops = AttemptsOps(core)
+
+    def get_correction(self, assessment_id: str, occurrence_id: str) -> AttemptCorrection:
+        return self._call(self._ops.get_correction(assessment_id, occurrence_id))
+
+    def correct(
+        self,
+        assessment_id: str,
+        occurrence_id: str,
+        *,
+        completion: Completion,
+        correction: Correction,
+        included: bool,
+        reason: str,
+        expected_version: int,
+        idempotency_key: str,
+    ) -> AttemptCorrectionReceipt:
+        return self._call(
+            self._ops.correct(
+                assessment_id,
+                occurrence_id,
+                completion=completion,
+                correction=correction,
+                included=included,
+                reason=reason,
+                expected_version=expected_version,
+                idempotency_key=idempotency_key,
+            )
+        )
 
 
 class Insights(_Sync):
@@ -390,18 +480,87 @@ class Insights(_Sync):
         return self._page(self._ops.list(workflow_id, limit), cursor)
 
 
+class Inbox(_Sync):
+    def __init__(self, transport: SyncTransport, core: Core) -> None:
+        super().__init__(transport)
+        self._ops = InboxOps(core)
+
+    def list(
+        self,
+        *,
+        workflow_id: str | None = None,
+        unassigned: bool = False,
+        unread_only: bool = False,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Page[InboxInsight]:
+        return self._page(self._ops.list(workflow_id, unassigned, unread_only, limit), cursor)
+
+    def get(self, lineage_id: str) -> InboxInsightDetail:
+        return self._call(self._ops.get(lineage_id))
+
+    def get_counts(
+        self, *, workflow_id: str | None = None, unassigned: bool = False
+    ) -> InsightInboxCounts:
+        return self._call(self._ops.get_counts(workflow_id, unassigned))
+
+    def get_read_state(self, lineage_id: str) -> InsightReadState:
+        return self._call(self._ops.get_read_state(lineage_id))
+
+    def set_read_state(
+        self, lineage_id: str, *, read: bool, if_match: str, idempotency_key: str
+    ) -> InsightReadState:
+        return self._call(self._ops.set_read_state(lineage_id, read, if_match, idempotency_key))
+
+
 class Skills(_Sync):
     def __init__(self, transport: SyncTransport, core: Core) -> None:
         super().__init__(transport)
         self._ops = SkillsOps(core)
 
-    def get(self, workflow_id: str) -> Skill:
-        return self._call(self._ops.get(workflow_id))
+    def get_draft(self, workflow_id: str) -> SkillDraft:
+        return self._call(self._ops.get_draft(workflow_id))
+
+    def list_drafts(
+        self, *, known: Sequence[SkillDraftMarker] = (), cursor: str | None = None
+    ) -> Page[SkillDraftSummary]:
+        return self._page(self._ops.list_drafts(known), cursor)
 
     def get_checkpoint(
         self, workflow_id: str, *, version: int, files_digest: str
     ) -> SkillCheckpoint:
         return self._call(self._ops.get_checkpoint(workflow_id, version, files_digest))
+
+    def list_changes(
+        self, workflow_id: str, *, limit: int | None = None, cursor: str | None = None
+    ) -> Page[SkillChange]:
+        return self._page(self._ops.list_changes(workflow_id, limit), cursor)
+
+    def get_change(self, workflow_id: str, change_id: str) -> SkillChangeDetail:
+        return self._call(self._ops.get_change(workflow_id, change_id))
+
+    def save(
+        self,
+        draft: SkillDraft,
+        edits: Mapping[str, str],
+        *,
+        idempotency_key: str,
+    ) -> SkillEditReceipt:
+        """Add or update files on the reviewed snapshot. Omitted paths stay unchanged."""
+        return self._call(self._ops.save(draft, edits, idempotency_key))
+
+    def recover(
+        self,
+        workflow_id: str,
+        change_id: str,
+        *,
+        action: Literal["undo", "restore"],
+        expected_version: int,
+        idempotency_key: str,
+    ) -> SkillEditReceipt:
+        return self._call(
+            self._ops.recover(workflow_id, change_id, action, expected_version, idempotency_key)
+        )
 
 
 class Graph(_Sync):
@@ -457,13 +616,17 @@ class Trajectories(_Sync):
         trajectory_id: str,
         *,
         order: Literal["asc", "desc"] | None = None,
+        through: str | None = None,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[TrajectoryEvent]:
-        return self._page(self._ops.list_events(trajectory_id, order, limit), cursor)
+        return self._page(self._ops.list_events(trajectory_id, order, limit, through), cursor)
 
     def get_atif(self, trajectory_id: str) -> TrajectoryAtif:
         return self._call(self._ops.get_atif(trajectory_id))
+
+    def get_setup_event(self, setup_test_id: str, *, event_name: str) -> TrajectoryEvent | None:
+        return self._call(self._ops.get_setup_event(setup_test_id, event_name))
 
 
 class LearningSdk:
@@ -501,6 +664,15 @@ class LearningSdk:
         self.workflows = Workflows(transport, core)
         self.insights = Insights(transport, core)
         self.skills = Skills(transport, core)
+        self.attempts = Attempts(transport, core)
+        self.inbox = Inbox(transport, core)
+        self.evals = Evals(transport, core)
+        self.recordings = Recordings(transport, core)
+        self.operations = Operations(transport, core)
+        self.destinations = Destinations(transport, core)
+        self.releases = Releases(transport, core)
+        self.runtime = Runtime(transport, core)
+        self.settings = Settings(transport, core)
         self.graph = Graph(transport, core)
         self.trajectories = Trajectories(transport, core)
 
@@ -518,17 +690,6 @@ class LearningSdk:
 # Async client
 
 
-class _Async:
-    def __init__(self, transport: AsyncTransport) -> None:
-        self._transport = transport
-
-    async def _call(self, op: Op[T]) -> T:
-        return await _arun(self._transport, op)
-
-    def _page(self, load: Loader[T], cursor: str | None) -> AsyncPageRequest[T]:
-        return AsyncPageRequest(self._transport, load, cursor)
-
-
 class AsyncCapture(_Async):
     def __init__(self, transport: AsyncTransport, core: Core) -> None:
         super().__init__(transport)
@@ -539,11 +700,27 @@ class AsyncCapture(_Async):
         *,
         user_id: str,
         user_name: str | None = None,
-        learning_space_ids: Sequence[str] | None = None,
+        setup_test_id: str | None = None,
         resume: str | None = None,
     ) -> CaptureToken:
+        return await self._call(self._ops.create_token(user_id, user_name, setup_test_id, resume))
+
+    async def create_setup_outcome(
+        self,
+        *,
+        user_id: str,
+        capture_token: str,
+        event_name: str,
+        fields: Mapping[str, CaptureSetupField],
+    ) -> CaptureSetupOutcome:
+        """Register the saved outcome for this Desktop setup capture."""
         return await self._call(
-            self._ops.create_token(user_id, user_name, learning_space_ids, resume)
+            self._ops.create_setup_outcome(
+                user_id=user_id,
+                capture_token=capture_token,
+                event_name=event_name,
+                fields=fields,
+            )
         )
 
 
@@ -585,20 +762,30 @@ class AsyncEvidence(_Async):
     ) -> AsyncPageRequest[EvidenceRevision]:
         return self._page(self._ops.list_revisions(trajectory_id, thread_id, limit), cursor)
 
-    async def get_revision(self, revision: RevisionRef) -> EvidenceRevision:
-        return await self._call(self._ops.get_revision(revision))
+    async def get_revision(
+        self, revision: RevisionRef, *, include_metadata: bool = False
+    ) -> EvidenceRevision:
+        return await self._call(self._ops.get_revision(revision, include_metadata))
 
     def list_ranges(
-        self, revision: RevisionRef, *, limit: int | None = None, cursor: str | None = None
+        self,
+        revision: RevisionRef,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
     ) -> AsyncPageRequest[EvidenceRange]:
         return self._page(self._ops.list_ranges(revision, limit), cursor)
 
     def list_events(
-        self, revision: RevisionRef, *, limit: int | None = None, cursor: str | None = None
+        self,
+        revision: RevisionRef,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
     ) -> AsyncPageRequest[EvidenceEvent]:
         return self._page(self._ops.list_events(revision, limit), cursor)
 
-    async def get_event(self, revision: RevisionRef, event_id: str) -> EvidenceEvent:
+    async def get_event(self, revision: RevisionRef, event_id: str) -> EvidenceEventDetail:
         return await self._call(self._ops.get_event(revision, event_id))
 
 
@@ -640,17 +827,36 @@ class AsyncWorkflows(_Async):
         self._ops = WorkflowsOps(core)
 
     def list(
-        self, *, limit: int | None = None, cursor: str | None = None
+        self,
+        *,
+        search: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
     ) -> AsyncPageRequest[Workflow]:
-        return self._page(self._ops.list(limit), cursor)
+        return self._page(self._ops.list(search, limit), cursor)
 
     async def get(self, workflow_id: str) -> Workflow:
         return await self._call(self._ops.get(workflow_id))
 
-    def list_occurrences(
-        self, workflow_id: str, *, limit: int | None = None, cursor: str | None = None
-    ) -> AsyncPageRequest[WorkflowOccurrence]:
-        return self._page(self._ops.list_occurrences(workflow_id, limit), cursor)
+    async def get_acceptance(self, workflow_id: str) -> WorkflowAcceptance:
+        return await self._call(self._ops.get_acceptance(workflow_id))
+
+    async def get_graph(self, workflow_id: str) -> WorkflowGraph:
+        return await self._call(self._ops.get_graph(workflow_id))
+
+    def list_attempts(
+        self,
+        workflow_id: str,
+        *,
+        inclusion: Literal["included", "excluded"] | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> AsyncPageRequest[WorkflowAttempt]:
+        return self._page(
+            self._ops.list_attempts(workflow_id, inclusion, start, end, limit), cursor
+        )
 
     def list_citations(
         self, workflow_id: str, *, limit: int | None = None, cursor: str | None = None
@@ -666,6 +872,129 @@ class AsyncWorkflows(_Async):
         bucket: Literal["day"] | None = None,
     ) -> WorkflowMetrics:
         return await self._call(self._ops.get_metrics(workflow_id, start, end, bucket))
+
+    async def create(
+        self,
+        *,
+        name: str,
+        description: str,
+        outcome: str,
+        idempotency_key: str,
+        origin: Literal["description", "recording"] = "description",
+        conditions: Sequence[str] = (),
+        human_decisions: Sequence[str] = (),
+        capabilities: Sequence[WorkflowCapability] = (),
+        source: RevisionRef | None = None,
+        workflow_id: str | None = None,
+    ) -> WorkflowReceipt:
+        return await self._call(
+            self._ops.create(
+                name=name,
+                description=description,
+                outcome=outcome,
+                origin=origin,
+                conditions=conditions,
+                human_decisions=human_decisions,
+                capabilities=capabilities,
+                source=source,
+                workflow_id=workflow_id,
+                idempotency_key=idempotency_key,
+            )
+        )
+
+    async def save(
+        self,
+        workflow_id: str,
+        *,
+        name: str,
+        description: str,
+        outcome: str,
+        origin: WorkflowOrigin,
+        conditions: Sequence[str],
+        human_decisions: Sequence[str],
+        capabilities: Sequence[WorkflowCapability],
+        expected_version: int,
+        idempotency_key: str,
+        source: RevisionRef | None = None,
+    ) -> WorkflowReceipt:
+        return await self._call(
+            self._ops.save(
+                workflow_id,
+                name=name,
+                description=description,
+                outcome=outcome,
+                origin=origin,
+                conditions=conditions,
+                human_decisions=human_decisions,
+                capabilities=capabilities,
+                source=source,
+                expected_version=expected_version,
+                idempotency_key=idempotency_key,
+            )
+        )
+
+    async def withdraw(
+        self, workflow_id: str, *, expected_version: int, idempotency_key: str
+    ) -> None:
+        await self._call(self._ops.withdraw(workflow_id, expected_version, idempotency_key))
+
+    async def set_acceptance(
+        self,
+        workflow_id: str,
+        *,
+        acceptance: Literal["accepted", "dismissed"],
+        expected_version: int,
+        idempotency_key: str,
+    ) -> WorkflowReceipt:
+        return await self._call(
+            self._ops.set_acceptance(workflow_id, acceptance, expected_version, idempotency_key)
+        )
+
+    async def merge(
+        self,
+        workflow_id: str,
+        *,
+        destination_workflow_id: str,
+        expected_version: int,
+        idempotency_key: str,
+    ) -> WorkflowReceipt:
+        return await self._call(
+            self._ops.merge(workflow_id, destination_workflow_id, expected_version, idempotency_key)
+        )
+
+
+class AsyncAttempts(_Async):
+    def __init__(self, transport: AsyncTransport, core: Core) -> None:
+        super().__init__(transport)
+        self._ops = AttemptsOps(core)
+
+    async def get_correction(self, assessment_id: str, occurrence_id: str) -> AttemptCorrection:
+        return await self._call(self._ops.get_correction(assessment_id, occurrence_id))
+
+    async def correct(
+        self,
+        assessment_id: str,
+        occurrence_id: str,
+        *,
+        completion: Completion,
+        correction: Correction,
+        included: bool,
+        reason: str,
+        expected_version: int,
+        idempotency_key: str,
+    ) -> AttemptCorrectionReceipt:
+        return await self._call(
+            self._ops.correct(
+                assessment_id,
+                occurrence_id,
+                completion=completion,
+                correction=correction,
+                included=included,
+                reason=reason,
+                expected_version=expected_version,
+                idempotency_key=idempotency_key,
+            )
+        )
 
 
 class AsyncInsights(_Async):
@@ -683,18 +1012,89 @@ class AsyncInsights(_Async):
         return self._page(self._ops.list(workflow_id, limit), cursor)
 
 
+class AsyncInbox(_Async):
+    def __init__(self, transport: AsyncTransport, core: Core) -> None:
+        super().__init__(transport)
+        self._ops = InboxOps(core)
+
+    def list(
+        self,
+        *,
+        workflow_id: str | None = None,
+        unassigned: bool = False,
+        unread_only: bool = False,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> AsyncPageRequest[InboxInsight]:
+        return self._page(self._ops.list(workflow_id, unassigned, unread_only, limit), cursor)
+
+    async def get(self, lineage_id: str) -> InboxInsightDetail:
+        return await self._call(self._ops.get(lineage_id))
+
+    async def get_counts(
+        self, *, workflow_id: str | None = None, unassigned: bool = False
+    ) -> InsightInboxCounts:
+        return await self._call(self._ops.get_counts(workflow_id, unassigned))
+
+    async def get_read_state(self, lineage_id: str) -> InsightReadState:
+        return await self._call(self._ops.get_read_state(lineage_id))
+
+    async def set_read_state(
+        self, lineage_id: str, *, read: bool, if_match: str, idempotency_key: str
+    ) -> InsightReadState:
+        return await self._call(
+            self._ops.set_read_state(lineage_id, read, if_match, idempotency_key)
+        )
+
+
 class AsyncSkills(_Async):
     def __init__(self, transport: AsyncTransport, core: Core) -> None:
         super().__init__(transport)
         self._ops = SkillsOps(core)
 
-    async def get(self, workflow_id: str) -> Skill:
-        return await self._call(self._ops.get(workflow_id))
+    async def get_draft(self, workflow_id: str) -> SkillDraft:
+        return await self._call(self._ops.get_draft(workflow_id))
+
+    def list_drafts(
+        self, *, known: Sequence[SkillDraftMarker] = (), cursor: str | None = None
+    ) -> AsyncPageRequest[SkillDraftSummary]:
+        return self._page(self._ops.list_drafts(known), cursor)
 
     async def get_checkpoint(
         self, workflow_id: str, *, version: int, files_digest: str
     ) -> SkillCheckpoint:
         return await self._call(self._ops.get_checkpoint(workflow_id, version, files_digest))
+
+    def list_changes(
+        self, workflow_id: str, *, limit: int | None = None, cursor: str | None = None
+    ) -> AsyncPageRequest[SkillChange]:
+        return self._page(self._ops.list_changes(workflow_id, limit), cursor)
+
+    async def get_change(self, workflow_id: str, change_id: str) -> SkillChangeDetail:
+        return await self._call(self._ops.get_change(workflow_id, change_id))
+
+    async def save(
+        self,
+        draft: SkillDraft,
+        edits: Mapping[str, str],
+        *,
+        idempotency_key: str,
+    ) -> SkillEditReceipt:
+        """Add or update files on the reviewed snapshot. Omitted paths stay unchanged."""
+        return await self._call(self._ops.save(draft, edits, idempotency_key))
+
+    async def recover(
+        self,
+        workflow_id: str,
+        change_id: str,
+        *,
+        action: Literal["undo", "restore"],
+        expected_version: int,
+        idempotency_key: str,
+    ) -> SkillEditReceipt:
+        return await self._call(
+            self._ops.recover(workflow_id, change_id, action, expected_version, idempotency_key)
+        )
 
 
 class AsyncGraph(_Async):
@@ -750,13 +1150,19 @@ class AsyncTrajectories(_Async):
         trajectory_id: str,
         *,
         order: Literal["asc", "desc"] | None = None,
+        through: str | None = None,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> AsyncPageRequest[TrajectoryEvent]:
-        return self._page(self._ops.list_events(trajectory_id, order, limit), cursor)
+        return self._page(self._ops.list_events(trajectory_id, order, limit, through), cursor)
 
     async def get_atif(self, trajectory_id: str) -> TrajectoryAtif:
         return await self._call(self._ops.get_atif(trajectory_id))
+
+    async def get_setup_event(
+        self, setup_test_id: str, *, event_name: str
+    ) -> TrajectoryEvent | None:
+        return await self._call(self._ops.get_setup_event(setup_test_id, event_name))
 
 
 class AsyncLearningSdk:
@@ -786,6 +1192,15 @@ class AsyncLearningSdk:
         self.workflows = AsyncWorkflows(transport, core)
         self.insights = AsyncInsights(transport, core)
         self.skills = AsyncSkills(transport, core)
+        self.attempts = AsyncAttempts(transport, core)
+        self.inbox = AsyncInbox(transport, core)
+        self.evals = AsyncEvals(transport, core)
+        self.recordings = AsyncRecordings(transport, core)
+        self.operations = AsyncOperations(transport, core)
+        self.destinations = AsyncDestinations(transport, core)
+        self.releases = AsyncReleases(transport, core)
+        self.runtime = AsyncRuntime(transport, core)
+        self.settings = AsyncSettings(transport, core)
         self.graph = AsyncGraph(transport, core)
         self.trajectories = AsyncTrajectories(transport, core)
 

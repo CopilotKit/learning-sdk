@@ -9,6 +9,8 @@ import {
   refusal,
   serverEndpoint,
 } from "@learning-sdk/core/internal";
+import type { WriteOptions } from "./types.js";
+import { invalidArgument } from "./validate.js";
 
 /** The managed Intelligence API. */
 export const MANAGED_API_URL = "https://api.intelligence.copilotkit.ai";
@@ -78,7 +80,12 @@ export interface Context {
 
 const scopeId = (value: unknown): string | undefined => {
   const text = typeof value === "number" ? String(value) : value;
-  return typeof text === "string" && /^[\x21-\x7e]{1,128}$/u.test(text) ? text : undefined;
+  return typeof text === "string" &&
+    text !== "." &&
+    text !== ".." &&
+    /^[\x21-\x7e]{1,128}$/u.test(text)
+    ? text
+    : undefined;
 };
 
 /** Validates the options once and returns what every resource group shares. */
@@ -176,4 +183,67 @@ export function createContext(options: LearningSdkOptions): Context {
         options.cursor,
       ),
   };
+}
+
+/** Project keys cannot perform account operations, even with explicit routing IDs. */
+export function account(context: Context): Context {
+  if (context.apiKey !== undefined)
+    throw new LearningError("FORBIDDEN", { detail: "This operation requires an access token." });
+  return context;
+}
+
+/** Send one deliberate account action. Retries must retain the original inputs and precondition. */
+export async function write<T>(
+  context: Context,
+  method: "POST" | "PUT" | "DELETE",
+  path: (root: string) => string,
+  body: unknown,
+  options: WriteOptions & { expectedVersion?: number; ifMatch?: string },
+  parse: (data: unknown) => T,
+  limits: { request?: number; response?: number } = {},
+): Promise<T> {
+  account(context);
+  const key = options?.idempotencyKey;
+  if (typeof key !== "string" || !/^[\x21-\x7e]{1,128}$/u.test(key))
+    throw invalidArgument("idempotencyKey must be 1 to 128 visible ASCII characters.");
+  const headers: Record<string, string> = { "idempotency-key": key };
+  const { expectedVersion, ifMatch } = options;
+  if (expectedVersion !== undefined) {
+    if (
+      !Number.isSafeInteger(expectedVersion) ||
+      expectedVersion < 0 ||
+      expectedVersion > 2147483646 ||
+      ifMatch !== undefined
+    )
+      throw invalidArgument("expectedVersion must be a whole number from 0 to 2147483646.");
+    headers["if-match"] = `"${expectedVersion}"`;
+  } else if (ifMatch !== undefined) {
+    if (typeof ifMatch !== "string" || !/^"[a-f0-9]{64}"$/u.test(ifMatch))
+      throw invalidArgument("Use the etag from the current Insight read state.");
+    headers["if-match"] = ifMatch;
+  }
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(body);
+  } catch {
+    throw invalidArgument("The request must be JSON serializable.");
+  }
+  // Ordinary Project writes use the default JSON parser. Eval imports have a separate limit.
+  const maxBytes = limits.request ?? 100 * 1024;
+  if (
+    json !== undefined &&
+    (json.length > maxBytes || new TextEncoder().encode(json).length > maxBytes)
+  )
+    throw invalidArgument(`The JSON request exceeds ${maxBytes / 1024} KiB.`);
+  const reply = await context.http.send({
+    method,
+    path: path(await context.root()),
+    headers,
+    body: json,
+    expect: method === "DELETE" ? "none" : "json",
+    limit: limits.response ?? 1024 * 1024,
+    signal: options.signal,
+  });
+  if (!reply.ok) throw refusal(reply);
+  return parse(reply.data);
 }

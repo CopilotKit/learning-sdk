@@ -26,8 +26,10 @@ A person signed in to Intelligence (Clerk): a member of the customer's organizat
 | Term | Meaning |
 | --- | --- |
 | Trajectory | One captured stretch of an end user's activity. The server SDK mints its ID; the browser never chooses one. |
-| Capture token | `v1.<payload>.<signature>`: the gateway join token, socket URL, Trajectory ID and end-user digest, signed with a key derived from the Project API key. Opaque to developers. |
+| Capture token | `v1.<payload>.<signature>`: the gateway join token, socket URL, Trajectory ID, end-user digest, optional setup-test digest and timestamps. The signature uses a key derived from the Project API key. Opaque to developers. |
 | Join token | Intelligence's one-use, 30-second credential for one gateway connection. Inside the capture token. |
 | Project API key | `runtimeApiKey` in the OpenAPI spec. The `apiKey` option. |
 | Access token | A token for an Intelligence account: a session, CLI credential or federated token. The `accessToken` option. |
-| Learning Space | The public name for what the API calls a Learning Container (`learningSpaceIds` is sent as `learningContainerIds`). |
+| Attempt | One goal evaluated against a Workflow definition. It may span multiple runs. The API identifies it within an assessment by `occurrenceId`. |
+| Draft | The editable file set for a Workflow. |
+| Release | An immutable selection of Skill checkpoints. A destination follows the latest release or pins one release. |

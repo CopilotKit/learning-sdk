@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Union
 from urllib.parse import quote, urlsplit
@@ -58,18 +58,27 @@ def text(value: object, name: str) -> str:
 
 def segment(value: object, name: str) -> str:
     """One URL path segment: a required non-empty string, percent-encoded."""
-    return quote(text(value, name), safe="")
+    identifier = text(value, name)
+    if identifier in (".", ".."):
+        raise invalid_argument(f"{name} is not a valid path segment.")
+    try:
+        return quote(identifier, safe="")
+    except UnicodeEncodeError:
+        raise invalid_argument(f"{name} is not a valid path segment.") from None
 
 
 @dataclass
 class Request:
-    method: Literal["GET", "POST", "PUT", "DELETE"]
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
     path: str
     query: Mapping[str, str | int | None] = field(default_factory=dict)
     headers: Mapping[str, str] = field(default_factory=dict)
     body: Any = None
-    expect: Literal["json", "none"] = "json"
+    expect: Literal["json", "none", "bytes"] = "json"
     limit: int = 8192
+    media_types: Sequence[str] = ()
+    allow_not_modified: bool = False
+    response_headers: Sequence[str] = ()
 
 
 @dataclass
@@ -78,6 +87,7 @@ class Reply:
     ok: bool
     data: Any
     request_id: str | None
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 def code_for(status: int, server_code: str | None) -> LearningErrorCode:
@@ -142,7 +152,8 @@ def refusal(reply: Reply) -> LearningError:
 def _valid_token(token: object) -> str:
     if not isinstance(token, str) or not _TOKEN.fullmatch(token):
         raise LearningError(
-            "UNAUTHORIZED", detail="The access token function returned an invalid token."
+            "UNAUTHORIZED",
+            detail="The access token function returned an invalid token.",
         )
     return token
 
@@ -154,20 +165,26 @@ def _url(base: str, request: Request) -> tuple[str, dict[str, str]]:
 
 def _headers(token: str, request: Request) -> dict[str, str]:
     headers = {"authorization": f"Bearer {token}", "accept": "application/json"}
+    if request.expect == "bytes":
+        headers["accept"] = ", ".join(
+            (*request.media_types, "application/problem+json", "application/json")
+        )
+        headers["accept-encoding"] = "identity"
     if request.body is not None:
         headers["content-type"] = "application/json"
     headers.update(request.headers)
     return headers
 
 
-def _finish(status: int, body: bytes | None, request_id: str | None, ok: bool) -> Reply:
-    data: Any = None
-    if body:
+def _finish(reply: Reply, body: bytes, request: Request) -> Reply:
+    if reply.ok and request.expect == "bytes":
+        reply.data = body
+    elif body:
         try:
-            data = json.loads(body.decode("utf-8"))
+            reply.data = json.loads(body.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            data = None
-    return Reply(status=status, ok=ok, data=data, request_id=request_id)
+            pass
+    return reply
 
 
 def _request_id(response: httpx.Response) -> str | None:
@@ -177,7 +194,10 @@ def _request_id(response: httpx.Response) -> str | None:
 
 def _oversized(status: int, request_id: str | None) -> LearningError:
     return LearningError(
-        "INVALID_RESPONSE", status=status, detail="The reply is too large.", request_id=request_id
+        "INVALID_RESPONSE",
+        status=status,
+        detail="The reply is too large.",
+        request_id=request_id,
     )
 
 
@@ -191,12 +211,38 @@ def _cut_off(status: int, request_id: str | None) -> LearningError:
     )
 
 
-def _redirected(response: httpx.Response) -> bool:
-    return 300 <= response.status_code < 400
+def _start(response: httpx.Response, request: Request) -> Reply:
+    status = response.status_code
+    request_id = _request_id(response)
+    binary = request.expect == "bytes"
+    conditional = binary and request.allow_not_modified and status == 304
+    if 300 <= status < 400 and not conditional:
+        raise LearningError(
+            "INVALID_RESPONSE",
+            status=status,
+            detail="Redirects are refused.",
+            request_id=request_id,
+        )
+    if binary and response.is_success:
+        media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        encoding = response.headers.get("content-encoding", "identity").lower()
+        if status != 200 or media_type not in request.media_types or encoding != "identity":
+            raise LearningError(
+                "INVALID_RESPONSE",
+                status=status,
+                detail="The download has an unexpected status or content type.",
+                request_id=request_id,
+            )
+    headers = {
+        name: response.headers[name]
+        for name in request.response_headers
+        if name in response.headers
+    }
+    return Reply(status, response.is_success, None, request_id, headers)
 
 
 class SyncTransport:
-    """Bounded JSON requests with no redirects, over one httpx.Client."""
+    """Bounded requests with no redirects, over one httpx.Client."""
 
     def __init__(
         self, base: str, token: TokenSource, timeout: float, client: httpx.Client | None
@@ -228,37 +274,29 @@ class SyncTransport:
                 url,
                 params=params,
                 headers=headers,
+                auth=None,  # Preserve the SDK bearer token on a caller-provided client.
                 content=content,
                 timeout=self._timeout,
                 follow_redirects=False,
             ) as response:
-                request_id = _request_id(response)
-                if _redirected(response):
-                    raise LearningError(
-                        "INVALID_RESPONSE",
-                        status=response.status_code,
-                        detail="Redirects are refused.",
-                    )
-                ok = response.is_success
-                if request.expect == "none" and ok:
-                    return Reply(response.status_code, True, None, request_id)
-                chunks: list[bytes] = []
-                size = 0
+                reply = _start(response, request)
+                if (request.expect == "none" and reply.ok) or reply.status == 304:
+                    return reply
+                limit = 8192 if request.expect == "bytes" and not reply.ok else request.limit
+                body = bytearray()
                 try:
                     for chunk in response.iter_bytes():
-                        size += len(chunk)
-                        if size > request.limit:
-                            if ok:
-                                raise _oversized(response.status_code, request_id)
+                        if len(body) + len(chunk) > limit:
+                            if reply.ok:
+                                raise _oversized(reply.status, reply.request_id)
                             break
-                        chunks.append(chunk)
+                        body.extend(chunk)
                 except httpx.HTTPError:
-                    if ok:
-                        raise _cut_off(response.status_code, request_id) from None
-                body = b"".join(chunks)
-                if ok and not body:
-                    raise _cut_off(response.status_code, request_id)
-                return _finish(response.status_code, body, request_id, ok)
+                    if reply.ok:
+                        raise _cut_off(reply.status, reply.request_id) from None
+                if reply.ok and not body:
+                    raise _cut_off(reply.status, reply.request_id)
+                return _finish(reply, bytes(body), request)
         except LearningError:
             raise
         except httpx.TimeoutException:
@@ -310,37 +348,29 @@ class AsyncTransport:
                 url,
                 params=params,
                 headers=headers,
+                auth=None,  # Preserve the SDK bearer token on a caller-provided client.
                 content=content,
                 timeout=self._timeout,
                 follow_redirects=False,
             ) as response:
-                request_id = _request_id(response)
-                if _redirected(response):
-                    raise LearningError(
-                        "INVALID_RESPONSE",
-                        status=response.status_code,
-                        detail="Redirects are refused.",
-                    )
-                ok = response.is_success
-                if request.expect == "none" and ok:
-                    return Reply(response.status_code, True, None, request_id)
-                chunks: list[bytes] = []
-                size = 0
+                reply = _start(response, request)
+                if (request.expect == "none" and reply.ok) or reply.status == 304:
+                    return reply
+                limit = 8192 if request.expect == "bytes" and not reply.ok else request.limit
+                body = bytearray()
                 try:
                     async for chunk in response.aiter_bytes():
-                        size += len(chunk)
-                        if size > request.limit:
-                            if ok:
-                                raise _oversized(response.status_code, request_id)
+                        if len(body) + len(chunk) > limit:
+                            if reply.ok:
+                                raise _oversized(reply.status, reply.request_id)
                             break
-                        chunks.append(chunk)
+                        body.extend(chunk)
                 except httpx.HTTPError:
-                    if ok:
-                        raise _cut_off(response.status_code, request_id) from None
-                body = b"".join(chunks)
-                if ok and not body:
-                    raise _cut_off(response.status_code, request_id)
-                return _finish(response.status_code, body, request_id, ok)
+                    if reply.ok:
+                        raise _cut_off(reply.status, reply.request_id) from None
+                if reply.ok and not body:
+                    raise _cut_off(reply.status, reply.request_id)
+                return _finish(reply, bytes(body), request)
         except LearningError:
             raise
         except httpx.TimeoutException:

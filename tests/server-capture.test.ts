@@ -23,23 +23,97 @@ it("mints a token with a server-generated Trajectory and the gateway endpoint in
   const minted = await learning.capture.createToken({
     userId: "user_7",
     userName: "Ada",
-    learningSpaceIds: ["space_1"],
   });
   expect(minted.trajectoryId).toMatch(uuid);
   expect(calls).toHaveLength(1);
+  expect(calls[0]?.headers.get("authorization")).toBe("Bearer key");
   expect(calls[0]?.body).toEqual({
     trajectoryId: minted.trajectoryId,
     endUserId: "user_7",
     appUserName: "Ada",
-    learningContainerIds: ["space_1"],
   });
   const payload = decodeCaptureToken(minted.token);
-  expect(payload).toMatchObject({
+  expect(payload).toEqual({
     joinToken: `join-${minted.trajectoryId}`,
     socketUrl: "wss://realtime.intelligence.copilotkit.ai/client",
     trajectoryId: minted.trajectoryId,
+    user: await createCaptureTokenSigner("key").userDigest("user_7"),
+    issuedAt: expect.any(Number),
+    expiresAt: minted.expiresAt.getTime(),
   });
   expect(minted.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 30_000);
+});
+
+it("binds a setup test on the server and rotates when the test changes", async () => {
+  const { fetch, calls } = intelligence();
+  const learning = createLearningSdk({ apiKey: "key", fetch });
+  const setupTestId = crypto.randomUUID();
+  const otherTestId = crypto.randomUUID();
+  const userId = "test-user";
+  const ordinary = await learning.capture.createToken({ userId });
+  const test = await learning.capture.createToken({ userId, setupTestId, resume: ordinary.token });
+  const continued = await learning.capture.createToken({ userId, setupTestId, resume: test.token });
+  const other = await learning.capture.createToken({
+    userId,
+    setupTestId: otherTestId,
+    resume: test.token,
+  });
+  const after = await learning.capture.createToken({ userId, resume: test.token });
+  expect(test.trajectoryId).not.toBe(ordinary.trajectoryId);
+  expect(continued.trajectoryId).toBe(test.trajectoryId);
+  expect(other.trajectoryId).not.toBe(test.trajectoryId);
+  expect(after.trajectoryId).not.toBe(test.trajectoryId);
+  expect(calls.map((call) => (call.body as { setupTestId?: string }).setupTestId)).toEqual([
+    undefined,
+    setupTestId,
+    setupTestId,
+    otherTestId,
+    undefined,
+  ]);
+  expect(JSON.stringify(decodeCaptureToken(test.token))).not.toContain(setupTestId);
+  await expect(learning.capture.createToken({ userId, setupTestId: "typo" })).rejects.toMatchObject(
+    { code: "INVALID_ARGUMENT" },
+  );
+  expect(calls).toHaveLength(5);
+});
+
+it("registers the saved result for the same signed test user and returns its event", async () => {
+  const proofId = crypto.randomUUID();
+  const { fetch, calls } = fakeIntelligence({
+    "POST /api/trajectories/join": (call) =>
+      Response.json({
+        trajectoryId: (call.body as { trajectoryId: string }).trajectoryId,
+        joinToken: "join",
+      }),
+    "POST /api/trajectories/setup-events": () => Response.json({ proofId }, { status: 201 }),
+  });
+  const learning = createLearningSdk({ apiKey: "key", fetch });
+  const userId = "support-tester";
+  const ordinary = await learning.capture.createToken({ userId });
+  const saved = await learning.capture.createToken({ userId, setupTestId: crypto.randomUUID() });
+  const outcome = {
+    userId,
+    captureToken: saved.token,
+    eventName: "ticket.assigned",
+    fields: { ticketId: "R-3" },
+  };
+  await expect(
+    learning.capture.createSetupOutcome({ ...outcome, userId: "other" }),
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(
+    learning.capture.createSetupOutcome({ ...outcome, captureToken: ordinary.token }),
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(learning.capture.createSetupOutcome(outcome)).resolves.toEqual({
+    eventName: "ticket.assigned",
+    value: { ticketId: "R-3", learningSetupProofId: proofId },
+  });
+  expect(calls).toHaveLength(3);
+  expect(calls.at(-1)?.body).toEqual({
+    trajectoryId: saved.trajectoryId,
+    endUserId: userId,
+    eventName: "ticket.assigned",
+    fields: { ticketId: "R-3" },
+  });
 });
 
 it("uses a self-hosted gateway URL", async () => {
@@ -75,16 +149,21 @@ it("starts a new Trajectory for another user's token, a forged token or another 
   const forgedPayload = Buffer.from(
     JSON.stringify({ ...decodeCaptureToken(mine.token), trajectoryId: "chosen-by-browser" }),
   ).toString("base64url");
+  const foreign = await other.capture.createToken({ userId: "user_7" });
   const candidates = [
-    { userId: "user_8", resume: mine.token },
-    { userId: "user_7", resume: `${head}.${forgedPayload}.${signature}` },
-    { userId: "user_7", resume: (await other.capture.createToken({ userId: "user_7" })).token },
-    { userId: "user_7", resume: "garbage" },
-    { userId: "user_7", resume: "" },
+    { userId: "user_8", resume: mine.token, refused: mine.trajectoryId },
+    {
+      userId: "user_7",
+      resume: `${head}.${forgedPayload}.${signature}`,
+      refused: "chosen-by-browser",
+    },
+    { userId: "user_7", resume: foreign.token, refused: foreign.trajectoryId },
+    { userId: "user_7", resume: "garbage", refused: mine.trajectoryId },
+    { userId: "user_7", resume: "", refused: mine.trajectoryId },
   ];
-  for (const request of candidates) {
-    const next = await learning.capture.createToken(request);
-    expect(next.trajectoryId).not.toBe(mine.trajectoryId);
+  for (const { userId, resume, refused } of candidates) {
+    const next = await learning.capture.createToken({ userId, resume });
+    expect(next.trajectoryId).not.toBe(refused);
     expect(next.trajectoryId).toMatch(uuid);
   }
 });
@@ -133,7 +212,7 @@ it("refuses an access token, a missing user and a bad join reply", async () => {
 
 // The Python package signs the same bytes: python/tests/test_capture.py checks this token too.
 const VECTOR =
-  "v1.eyJqb2luVG9rZW4iOiJqb2luLTEiLCJzb2NrZXRVcmwiOiJ3c3M6Ly9yZWFsdGltZS5pbnRlbGxpZ2VuY2UuY29waWxvdGtpdC5haS9jbGllbnQiLCJ0cmFqZWN0b3J5SWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJ1c2VyIjoiYnE3SXFkVWVaQ0pDQlN1UWVFczdvQSIsImlzc3VlZEF0IjoxNzAwMDAwMDAwMDAwLCJleHBpcmVzQXQiOjE3MDAwMDAwMzAwMDB9.yf0DqKL7nXJL_-vP_LfJZmOeqTwBBNEz8tf05KDCa1Y";
+  "v1.eyJqb2luVG9rZW4iOiJqb2luLTEiLCJzb2NrZXRVcmwiOiJ3c3M6Ly9yZWFsdGltZS5pbnRlbGxpZ2VuY2UuY29waWxvdGtpdC5haS9jbGllbnQiLCJ0cmFqZWN0b3J5SWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJzZXR1cFRlc3REaWdlc3QiOiI5aUlxRVFidV9rOXJKVEFxblpZOC1yb1V2dF92ck1MREVaWi1RY1ljXy1RIiwidXNlciI6ImJxN0lxZFVlWkNKQ0JTdVFlRXM3b0EiLCJpc3N1ZWRBdCI6MTcwMDAwMDAwMDAwMCwiZXhwaXJlc0F0IjoxNzAwMDAwMDMwMDAwfQ.g3KgDpMgz-dz20fRJqLHmFK8rsFUg8fBn3h3x-e05CY";
 
 it("signs capture tokens byte for byte like the Python package", async () => {
   const signer = createCaptureTokenSigner("cpk_test_key");
@@ -141,6 +220,7 @@ it("signs capture tokens byte for byte like the Python package", async () => {
     joinToken: "join-1",
     socketUrl: "wss://realtime.intelligence.copilotkit.ai/client",
     trajectoryId: "11111111-1111-4111-8111-111111111111",
+    setupTestDigest: "9iIqEQbu_k9rJTAqnZY8-roUvt_vrMLDEZZ-QcYc_-Q",
     user: await signer.userDigest("user-1"),
     issuedAt: 1700000000000,
     expiresAt: 1700000030000,
@@ -148,4 +228,5 @@ it("signs capture tokens byte for byte like the Python package", async () => {
   expect(token).toBe(VECTOR);
   expect(await signer.verify(VECTOR, "user-1")).toBeDefined();
   expect(await signer.verify(VECTOR, "user-2")).toBeUndefined();
+  expect(await createCaptureTokenSigner("other").verify(VECTOR, "user-1")).toBeUndefined();
 });

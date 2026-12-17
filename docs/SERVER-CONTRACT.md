@@ -1,60 +1,64 @@
-# Server contract
+# Learning server contract
 
-The SDK follows the Learning and Trajectory operations in Intelligence's `api-design/openapi.yaml` (the Learning branch, `feat/scaled-learning-main`). This page lists what the SDK relies on and what Intelligence must still provide. Requests are built in `packages/server/src/*.ts` and `python/src/learning_sdk/_ops.py`, and sent by one request core in each language: `packages/core/src/http.ts` and `python/src/learning_sdk/_http.py`.
+The TypeScript and Python clients target the Project Learning API. Use the server build that includes Project releases, Workflow graphs and criteria-based Eval drill-down.
 
-## Requests and replies
+## Choose the right credential
 
-| Area | Contract |
-| --- | --- |
-| Paths | `/api/v2/organizations/{org}/projects/{project}/…`. Evidence is under `learning/evidence/…`, Learning output under `learning/…`, Trajectories under `trajectories`. |
-| Project lookup | With only a Project API key, the SDK calls `GET /api/v2/runtime/project` once for `{ organizationId, projectId }`, and again after a failure. Passing both IDs skips it. |
-| Bodies | Bare JSON. Lists are `{ items, nextCursor }`, except the manifest (`ranges`), Workflow evidence (`citations`, plus `source`), the Project Graph (`entries`, plus `revision`) and Trajectory events (`records`, plus `hasMore` and `throughCursor`). The SDK returns all of them as a `Page` with `items`. |
-| Paging | `cursor` and `limit`. `nextCursor` is `null` on the last page. A repeated cursor is `INVALID_RESPONSE`. |
-| Pinning | Insights send the same `workflowId` and `limit` on every page (the server binds a cursor to them). The Project Graph sends the first page's `revision` on every later page. Trajectory events send the first page's `throughCursor` as `through`, and end a walk at `hasMore: false`. |
-| Time windows | `start` (inclusive) and `end` (exclusive), RFC 3339 UTC. |
-| End user | `userId` is sent as `endUserId` (batches, erasure, join) and read back from `endUserId` and `endUserName`. See the [glossary](internal/GLOSSARY.md). |
-| Batch identity | The `Idempotency-Key` header, set from `batchId`. The receipt must echo the batch, source, Trajectory and SHA-256 of the content; otherwise `INVALID_RESPONSE`. `409 IDEMPOTENCY_KEY_CONFLICT` is `IDEMPOTENCY_CONFLICT`. |
-| Erasure | `DELETE …/learning/evidence/subjects/{endUserId}` with an `Idempotency-Key`: a random UUID unless the caller passes its own. |
-| Source access | `PUT …/learning/evidence/sources/{id}` with `{ access, authority }`. |
-| Errors | RFC 9457 problems with `code` and `retryable`, at the top or under `error`. `serverCode` is kept only when it is a plain uppercase code. The mapping is in [Error codes](ERROR-CODES.md). |
-| Reply caps | 1 MiB by default; 4 MiB for the graph; 9 MiB for ATIF; 16 MiB for events and Skill files. Over the cap is `INVALID_RESPONSE`. |
-| Redirects | Refused (`INVALID_RESPONSE`). |
-| Formats | `ag-ui`, `atif`, `claude-code`, `codex` and `otlp`. |
+Keep both credentials on your server. Use exactly one per client. In self-hosted installations set both `apiUrl` and `wsUrl` (`api_url` and `ws_url`). They point to separate services. Omit `/client` from the WebSocket base.
 
-## Capture
+- **Project key** — pass `apiKey`. The SDK looks up the Project once via `GET /api/v2/runtime/project` for scoped routes, unless you supply both IDs. A failed lookup can be retried. Only a Project key can mint browser capture tokens or register a setup outcome.
+- **Account** — pass `accessToken`, `organizationId` and `projectId`. A token provider can refresh the credential. The server checks the actor, action, Project, entitlement and source grants at request time.
 
-The server SDK mints capture tokens; the browser connects with them. The browser never chooses a Trajectory or a user.
+The API root for Project operations is `/api/v2/organizations/{org}/projects/{project}`. Runtime and join routes have their own roots. Method names below use TypeScript spelling. The [Python reference](../python/README.md) lists the sync and async methods. See [verification](validation/project-learning.md) for the contract checks and local service results.
 
-1. `capture.createToken({ userId })` generates a UUID v4 and calls `POST /api/trajectories/join` with `{ trajectoryId, endUserId, appUserName?, learningContainerIds? }` and the Project API key. Intelligence answers `{ joinToken, trajectoryId }`. The join token is valid once, for 30 seconds.
-2. The SDK returns `v1.<payload>.<signature>`. The payload is `{ joinToken, socketUrl, trajectoryId, user, issuedAt, expiresAt }`, base64url JSON; `socketUrl` is `${wsUrl}/client`; `user` is a digest of the user ID. The signature is HMAC-SHA256 under a key derived from the Project API key. Node and Python sign the same bytes (a shared test vector checks this).
-3. The browser opens `${socketUrl}/websocket?join_token=…&vsn=2.0.0`, joins `trajectory:{id}`, and pushes `events` batches (at most 50 events and 48 KiB of SDK-measured JSON, each event at most 12 KiB, under the gateway's 64 KiB and 16 KiB) with a `seq` in each value, plus `finish` from `end()`.
-4. **Reconnect.** Join tokens are one-use, so every connection needs a new one. The browser calls its token function with the previous token. The server passes it as `resume`. If the signature and the user digest match, and the first token is less than 7 days old, the SDK joins the same Trajectory again. If that join answers `TRAJECTORY_CLOSED`, `NOT_FOUND` or `CONFLICT`/`TRAJECTORY_APP_USER_CONFLICT`, it starts a new Trajectory. Any other token is ignored and a new Trajectory starts.
-
-## Credentials
-
-| Call | Project API key | Access token |
+| Resource | Available with a Project key | Additional account operations |
 | --- | --- | --- |
-| `capture.createToken` | yes | no (`FORBIDDEN`, raised locally) |
-| Evidence submit and reads, source access | yes | yes |
-| `users.erase` | yes, if every source holding the user is a Project-key source of this Project; otherwise `403` | yes |
-| Workflows, Insights, Skills, Project Graph, Trajectories | yes | yes, with the matching `learning-*:read` or `trajectories:read` action |
+| `capture` | `createToken`, `createSetupOutcome` | None |
+| `sources`, `evidence`, `users` | List and manage source access, submit evidence, inspect revisions and events, erase authorized subjects | Account actions depend on permissions |
+| `trajectories` | `list`, `get`, `listEvents`, `getAtif` | `getSetupEvent` |
+| `workflows` | `list`, `get`, `getAcceptance`, `listAttempts`, `listCitations`, `getMetrics` | `getGraph`, `create`, `save`, `setAcceptance`, `merge`, `withdraw` |
+| `graph` and `insights` | `list` | The same reads |
+| `attempts` | — | `getCorrection`, `correct` |
+| `recordings` | — | `list`, `get`, `downloadFrame`, `downloadNarration`, `downloadEvents`, `withdraw` |
+| `operations` | — | `list`, `get`, `retryGeneration` |
+| `inbox` | — | `list`, `getCounts`, `get`, `getReadState`, `setReadState` |
+| `evals` | — | `listSuites`, `listCases`, `importRevision`, `listCoverage`, `listAttempts`, `getInsights`, `setDismissal` |
+| `skills` | `getDraft`, `getCheckpoint` | `listDrafts`, `save`, `listChanges`, `getChange`, `recover` |
+| `settings` | — | `get`, `update` |
+| `releases` | — | `list`, `head`, `get`, `preview`, `publish`, `rollback`, `downloadPlugin` |
+| `destinations` | — | `getConfig`, `get`, `listHistory`, `follow`, `pin`, `revoke`, `downloadBundle` |
+| `runtime` | `downloadSkillBundle` | Requires a runtime credential scoped to the destination |
 
-## ATIF export
+## Capture and evidence
 
-`GET …/trajectories/{id}?format=atif` returns `{ bundles }`, one ATIF v1.8 bundle per run. TypeScript validates each with the ATIF codec; Python checks the shape. At most 32 bundles.
+1. Your authenticated handler supplies the app user from its verified session. The SDK sends the app user and a generated Trajectory ID to `POST /api/trajectories/join` with the Project key. Intelligence scopes capture to that Project. Once your organization enables Learning, Intelligence can use captures that close during the active period. Withdrawing source access or erasing the app user’s data blocks that evidence.
+2. Return the signed capture token to the browser with `Cache-Control: no-store`. The embedded gateway credential is single use and valid for 30 seconds. On reconnect the server SDK verifies the signature under the Project key and checks that the app user and optional setup test match. A changed binding, a closed Trajectory or a resume token seven days old starts a new Trajectory.
+3. For a Desktop setup test, restrict `setupTestId` to the tester's session. Pass the current capture token and safe fields from the saved action to `createSetupOutcome`. It registers the outcome at `POST /api/trajectories/setup-events`. Log its exact `eventName` and `value` in the browser. `getSetupEvent` returns `null` until the proof matches a stored event. Remove the test ID after setup.
+4. Submit redacted `ag-ui`, `atif`, `claude-code`, `codex` or `otlp` files up to 1 MiB. Source, batch and Trajectory IDs start with an ASCII letter or digit and may contain letters, digits, dots, underscores, colons and hyphens, up to 128 characters. The receipt must match the IDs and SHA-256. Reuse the exact content and batch ID after a lost reply.
+5. Pass a receipt directly to `evidence.getRevision`. With `includeMetadata: true`, ATIF agent metadata can be available. Missing metadata can be `null`. A source grant is reversible. Subject erasure and Recording or Workflow withdrawal are destructive. A Project key can erase a subject only within its authority.
 
-| Status | `code` | SDK code |
-| --- | --- | --- |
-| `409` | `TRAJECTORY_NOT_SEALED` | `TRAJECTORY_NOT_SEALED` (retryable) |
-| `413` | `TRAJECTORY_ATIF_TOO_LARGE` | `TRAJECTORY_TOO_LARGE` |
-| `404` | `TRAJECTORY_NOT_FOUND` | `NOT_FOUND` |
+For eligible sealed Trajectories, `getAtif` returns up to 32 linked run bundles. An unsealed export can return `TRAJECTORY_NOT_SEALED`. If the result is too large, read the events instead. Browser capture uses the realtime gateway. Native Recording intake, live collaborative editing and service background jobs stay with their owning applications.
 
-## What Intelligence must still provide
+## Interpret results and continue a page
 
-1. **`GET /api/v2/runtime/project`** for a Project API key, answering `{ organizationId, projectId }`. Without it, pass `organizationId` and `projectId` explicitly. (Stacked on the Learning PR in Intelligence.)
-2. **Linking agent runs to a Trajectory on the server**, by Project, end user and time window, so the browser never sends `thread.linked`. Until then, a Trajectory exports only runs that something else linked.
-3. **The event sequence number outside the customer's `value`.** Until then, a value with its own `seq` key is refused with `INVALID_ARGUMENT`.
+Await a list to read one page, or use `for await` to iterate all items. An empty page can still have a `nextCursor`. Keep the same filters, limit and actor on every page. The SDK rejects repeated cursors.
 
-## Not covered
+- For manual pagination, keep the Project Graph `revision` and pass the first event page's `throughCursor` as `through`. Automatic iteration handles both.
+- A Workflow graph explains one procedure with citations, transitions and teaching. The Project Graph spans the Project. A Recording's manifest identifies its individual media parts. Download methods check the part's media type, length, validator and SHA-256 before returning bytes.
+- An attempt represents a goal. Use `assessmentId` and `occurrenceId` together when reviewing it. Keep the assessment's definition version, reasons and evidence with its result. Unknown completion and correction have separate counts. A missing denominator gives a null rate. Use inclusive `start` and exclusive `end` in UTC. For daily buckets supply both bounds within 366 days.
+- For Eval coverage, check the page `status`. Unknown coverage is inconclusive. `nextCursor` continues Workflows. For a long criterion list, request one Workflow by ID and pass its `criteriaNextCursor` as `criteriaCursor` with the same time bounds. Pass that Workflow's ID and the returned criterion to `evals.listAttempts`. Keep the same time window for comparable counts.
+- `skills.listDrafts` accepts at most 32 known markers. Keep both `version` and `durableSeq`. Null files mean the supplied marker matched.
 
-Workflow and Skill writes, reviews, Evals, Agent releases, graph builds, change subscriptions, Recording intake, `readInsightToolChoice`, and live (`since`) polling of Trajectory events.
+## Write safely
+
+Use one `idempotencyKey` for each deliberate change. Retry an interrupted request with the original body, precondition and key. Review conflicts before sending a new decision. [Error codes](ERROR-CODES.md) describe retry behavior.
+
+- Use the reviewed resource's `expectedVersion` for conditional changes. The client quotes it in `If-Match`. For a correction use `reviewVersion` or the current correction's version. For the inbox use the exact quoted `etag` as `ifMatch`.
+- When saving a Workflow include all remaining capabilities. Keep each `capabilityRef` through renames. An empty list removes all capabilities. Pass the unmodified draft and a map of file edits to `skills.save(draft, edits, { idempotencyKey })`. The SDK sends the full result with the reviewed version. Omitted paths stay unchanged. This API has no operation for deleting an arbitrary file. Inspect a change before calling `recover` with `undo` for that edit or `restore` for its resulting version.
+- The SDK checks the UTF-8 size of the serialized request before writing. Ordinary Project writes, including the entire Skill draft, have a 100 KiB JSON limit. Eval imports allow a 32 MiB request with an uploaded file up to 25 MiB. An oversized request raises `INVALID_ARGUMENT` locally. The SDK never splits one reviewed change into partial writes.
+- Automatic acceptance and publication apply to new suggestions and completions. Enabling them does not approve the existing queue. A release can still lose access to withdrawn evidence.
+- Preview a publication or rollback, review its entries, then supply the same operation, `expectedRegistryRevision` and `reviewedManifestDigest`. Keep registry revisions as decimal strings. Publication selects completed revisions. Rollback creates a new release and preserves unpublished work.
+- Read `destinations.getConfig` before a change. Use its version, including zero on first configuration. For a runtime destination set `targetKind: "runtime"`. Follow uses the current head ID. Pin uses a specific release ID. A revoked pin is unavailable until explicitly changed. With temporary grant loss the same pin can resume after access returns.
+- Fetch released Skills with `runtime.downloadSkillBundle(destinationId)`. Use `destinations.downloadBundle` for an authorized account download and `releases.downloadPlugin` for a Claude or OpenAI ZIP. Keep ETags opaque. A conditional request still checks access. Cache only within the same identity, Project and target. Reuse the previous bytes only after `not-modified`. The SDK never extracts files or falls back to cached content on errors.
+
+Downloads refuse redirects and have bounded responses. ZIPs, Recording frames and narration are capped at 32 MiB each. Recording event files are capped at 1 MiB. Treat downloaded evidence as sensitive.

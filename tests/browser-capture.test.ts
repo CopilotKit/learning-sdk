@@ -10,12 +10,12 @@ import type {
 } from "../packages/browser/src/transport";
 
 const signer = createCaptureTokenSigner("project-key");
-async function token(trajectoryId: string, joinToken = `join-${trajectoryId}`) {
+async function token(trajectoryId: string, joinToken = `join-${trajectoryId}`, user = "user") {
   return signer.sign({
     joinToken,
     socketUrl: "wss://gateway.example/client",
     trajectoryId,
-    user: await signer.userDigest("user"),
+    user: await signer.userDigest(user),
     issuedAt: Date.now(),
     expiresAt: Date.now() + 30_000,
   });
@@ -162,6 +162,28 @@ it("reconnects through the token function with the previous token, and resends t
   await vi.waitFor(() => expect(g.last().batches).toHaveLength(1));
   // The same batch, same seq: the gateway drops a duplicate.
   expect(g.last().batches[0]).toEqual(sent);
+});
+
+it("keeps queued events out of another signed-in user's Trajectory on reconnect", async () => {
+  vi.useFakeTimers();
+  const g = gateway();
+  const first = await token("t1", "join-a", "alice");
+  const second = await token("t2", "join-b", "bob");
+  const capture = createCapture(
+    { token: async (previous) => (previous ? second : first) },
+    { open: g.open, random: () => 0 },
+  );
+  capture.log("alice.inflight");
+  await vi.waitFor(() => expect(g.last().batches).toHaveLength(1));
+  capture.log("alice.buffered");
+  g.last().drop();
+  await vi.waitFor(() => expect(capture.status).toBe("reconnecting"));
+  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.waitFor(() => expect(capture.status).toBe("connected"));
+  expect(g.last().grant.joinToken).toBe("join-b");
+  capture.log("bob.new");
+  await vi.waitFor(() => expect(g.last().batches).toHaveLength(1));
+  expect(g.last().batches[0]?.events.map((event) => event.name)).toEqual(["bob.new"]);
 });
 
 it("continues on a new Trajectory when the server closed the old one", async () => {

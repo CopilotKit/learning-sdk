@@ -27,8 +27,13 @@ export interface Operation {
   headers?: Record<string, string>;
   body?: string;
   signal?: AbortSignal | undefined;
-  /** "none" for a reply without a body. The default is a JSON body. */
-  expect?: "json" | "none";
+  /** Binary replies must be HTTP 200 with one of the given media types. */
+  expect?: "json" | "none" | "bytes";
+  mediaTypes?: readonly string[];
+  /** Return 304 without reading a body, for an explicitly conditional download. */
+  allowNotModified?: boolean;
+  /** Include only these response headers in the reply. */
+  responseHeaders?: readonly string[];
   /** The most bytes of reply to read. Defaults to 8 KiB. */
   limit?: number;
 }
@@ -36,9 +41,10 @@ export interface Operation {
 export interface Reply {
   status: number;
   ok: boolean;
-  /** The parsed JSON body, or undefined when there was none or it was not JSON. */
+  /** Binary bytes, parsed JSON, or undefined when there was no usable body. */
   data: unknown;
   requestId: string | undefined;
+  headers?: Record<string, string>;
 }
 
 const isToken = (value: unknown): value is string =>
@@ -94,13 +100,21 @@ export function createHttp(config: HttpConfig): Http {
       for (const [key, value] of Object.entries(operation.query ?? {}))
         if (value !== undefined) query.set(key, String(value));
       const url = `${base}${operation.path}${query.size ? `?${query}` : ""}`;
+      const binary = operation.expect === "bytes";
       let response: Response;
       try {
         response = await doFetch(url, {
           method: operation.method,
           headers: {
             authorization: `Bearer ${bearer}`,
-            accept: "application/json",
+            accept: binary
+              ? [
+                  ...(operation.mediaTypes ?? []),
+                  "application/problem+json",
+                  "application/json",
+                ].join(", ")
+              : "application/json",
+            ...(binary ? { "accept-encoding": "identity" } : {}),
             ...(operation.body === undefined ? {} : { "content-type": "application/json" }),
             ...operation.headers,
           },
@@ -118,13 +132,49 @@ export function createHttp(config: HttpConfig): Http {
       }
       const header = response.headers.get("x-request-id") ?? undefined;
       const requestId = header && requestIdPattern.test(header) ? header : undefined;
+      const headers: Record<string, string> = {};
+      for (const name of operation.responseHeaders ?? []) {
+        const value = response.headers.get(name);
+        if (value !== null) headers[name] = value;
+      }
+      const reply = { status: response.status, ok: response.ok, requestId };
+      if (binary && operation.allowNotModified && response.status === 304) {
+        await response.body?.cancel().catch(() => {});
+        return { ...reply, data: undefined, headers };
+      }
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => {});
+        throw new LearningError("INVALID_RESPONSE", {
+          status: response.status,
+          detail: "Redirects are refused.",
+          requestId,
+        });
+      }
+      if (binary && response.ok) {
+        const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+        const encoding = response.headers.get("content-encoding")?.toLowerCase();
+        if (
+          response.status !== 200 ||
+          !type ||
+          !operation.mediaTypes?.includes(type) ||
+          (encoding && encoding !== "identity")
+        ) {
+          await response.body?.cancel().catch(() => {});
+          throw new LearningError("INVALID_RESPONSE", {
+            status: response.status,
+            detail: "The download has an unexpected status or content type.",
+            requestId,
+          });
+        }
+      }
       if (operation.expect === "none" && response.ok) {
         await response.body?.cancel().catch(() => {});
-        return { status: response.status, ok: true, data: undefined, requestId };
+        return { ...reply, data: undefined, ...(operation.responseHeaders && { headers }) };
       }
       let bytes: Uint8Array | undefined;
       try {
-        bytes = await readBoundedBytes(response, operation.limit ?? 8192, requestSignal);
+        const limit = binary && !response.ok ? 8192 : (operation.limit ?? 8192);
+        bytes = await readBoundedBytes(response, limit, requestSignal);
       } catch (error) {
         if (signal?.aborted) throw aborted();
         if (response.ok) {
@@ -153,11 +203,11 @@ export function createHttp(config: HttpConfig): Http {
         });
       let data: unknown;
       try {
-        data = bytes && parseBoundedJson(bytes);
+        data = binary && response.ok ? bytes : bytes && parseBoundedJson(bytes);
       } catch {
         data = undefined;
       }
-      return { status: response.status, ok: response.ok, data, requestId };
+      return { ...reply, data, ...(operation.responseHeaders && { headers }) };
     },
   };
 }

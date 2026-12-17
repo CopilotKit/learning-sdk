@@ -3,7 +3,6 @@ import unittest
 
 import httpx
 from fake import ROOT, Fake, body, reply
-
 from learning_sdk import EvidenceReceipt, LearningError, RevisionRef
 
 SOURCE = f"{ROOT}/learning/evidence/sources/src_1"
@@ -74,9 +73,16 @@ class EvidenceTest(unittest.TestCase):
         learning = fake.sync()
         for options in (
             {"batch_id": "has space"},
+            {"batch_id": "slash/slash"},
+            {"source_id": "source/1"},
+            {"trajectory_id": ".trajectory"},
             {"content": ""},
             {"content": "x" * (1024 * 1024 + 1)},
             {"user_id": ""},
+            {"user_id": "id\u0085"},
+            {"user_id": "😀" * 513},
+            {"gaps": ["gap"] * 65},
+            {"gaps": ["😀" * 129]},
         ):
             arguments = {
                 "source_id": "s",
@@ -101,14 +107,29 @@ class EvidenceTest(unittest.TestCase):
                 ),
                 f"GET {REVISION}": lambda request: reply(
                     200,
-                    revision
-                    if request.url.params.get("limit") == "1" and "cursor" not in request.url.params
-                    else {"ranges": [{**revision, "sequence": 1}], "nextCursor": None},
+                    {
+                        **revision,
+                        "ranges": [{**revision, "sequence": 1}],
+                        "nextCursor": None,
+                        **(
+                            {
+                                "metadata": {
+                                    "agent": {
+                                        "name": "agent",
+                                        "version": "2",
+                                        "extra": {"provider": "example"},
+                                    }
+                                }
+                            }
+                            if request.url.params.get("include") == "metadata"
+                            else {}
+                        ),
+                    },
                 ),
                 f"GET {REVISION}/events": reply(
                     200, {"items": [{"id": "e1", "event": {"a": 1}}], "nextCursor": None}
                 ),
-                f"GET {REVISION}/event": reply(200, {"id": "e1", "event": {"a": 1}}),
+                f"GET {REVISION}/event": reply(200, {"id": "e1", "offset": 0, "event": {"a": 1}}),
             }
         )
         evidence = fake.sync().evidence
@@ -116,9 +137,15 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(page.items[0].event_count, 2)
         self.assertEqual(fake.calls[-1].url.params["threadId"], "th_1")
         self.assertEqual(evidence.get_revision(AT).revision_id, "r1")
+        self.assertNotIn("include", fake.calls[-1].url.params)
+        metadata = evidence.get_revision(AT, include_metadata=True).metadata
+        assert metadata is not None and metadata.agent is not None
+        self.assertEqual(metadata.agent.extra, {"provider": "example"})
+        self.assertEqual(fake.calls[-1].url.params["include"], "metadata")
         self.assertEqual(evidence.list_ranges(AT, limit=5).items[0].sequence, 1)
         self.assertEqual(list(evidence.list_events(AT))[0].event, {"a": 1})
-        self.assertEqual(evidence.get_event(AT, "e1").id, "e1")
+        event = evidence.get_event(AT, "e1")
+        self.assertEqual((event.id, event.offset), ("e1", 0))
         self.assertEqual(fake.calls[-1].url.params["eventId"], "e1")
 
 

@@ -26,13 +26,13 @@
 
 **The Learning SDK records how people really use your product and turns it into Workflows, Insights and Skills your agents can use.**
 
-For almost any task you want an agent to do, someone already does it by hand every day. Agent evals and learning have only looked at one side: the agent's own runs. The Learning SDK records the other side. It captures what each signed-in user does in your product as a Trajectory, and takes evidence from your server, such as agent transcripts. Learning reads both and returns Workflows, Insights and Skills. Every Trajectory also exports as ATIF, so the data stays yours to use in evals or fine-tuning.
+Capture product activity as Trajectories and submit redacted agent transcripts from your server. Review the evidence behind a Workflow, check whether users reached their goals and publish a version of the Skill for your agent. You can export linked agent runs from eligible sealed Trajectories as ATIF.
 
 ## How it fits together
 
 - [Browser capture](packages/browser) runs in your app. It records what a signed-in user does, plus any events you log, as one Trajectory per session.
 - [The server SDK](packages/server) holds your API key. It gives the browser a short-lived token and can send in agent transcripts.
-- Learning turns both into Workflows, Insights and Skills, which you read back with the same server SDK.
+- A Project key supports capture, evidence, Project reads and runtime delivery. An account token with the right permissions lets you review and edit Workflows, inspect Evals and publish Skills.
 
 ## Quickstart
 
@@ -68,7 +68,9 @@ export async function POST(request: Request) {
 }
 ```
 
-Start capture once in the browser, for example in your root layout:
+The Project key determines where Intelligence records the Trajectory. Once your organization enables Learning, Intelligence can use Trajectories that close in that Project during the active period. Withdrawing source access or erasing the app user’s data blocks that evidence.
+
+Start capture once per signed-in session. Call `capture.end()` before signing out or switching accounts. Start a fresh capture after sign-in.
 
 ```ts
 import { createCapture } from "learning-sdk/browser";
@@ -83,6 +85,15 @@ capture.log("reservation.changed", { change: "seat" });
 ```
 
 The Trajectory closes when the user leaves. To close it sooner, call `capture.end()`.
+
+If Desktop gave you a first-event setup ID, pass it as `setupTestId` to
+`capture.createToken` for the intended test user's verified server session. Read it from server
+configuration and never accept it from the browser. After the app saves the action, call
+`learning.capture.createSetupOutcome({ userId, captureToken, eventName, fields })` on your server.
+Get the user from the verified session. The browser can send its current capture token, but the
+server must read the safe fields from its saved result. Return the SDK response to the browser
+and call `capture.log(outcome.eventName, outcome.value)`. Desktop checks the saved event against
+the server outcome and the SDK-issued Trajectory. Remove the setup ID after the test.
 
 Is your server in Python? Use the [Python SDK](python/README.md) for the first two steps.
 
@@ -100,14 +111,14 @@ import { LearningProvider } from "@learning-sdk/react";
 function AppRoot() {
   const { user } = useAuth();
   return (
-    <LearningProvider captureWhen={user}>
+    <LearningProvider key={user?.id} captureWhen={user}>
       <AppRoutes />
     </LearningProvider>
   );
 }
 ```
 
-Capture runs while `captureWhen` is truthy. To log your own events, use `useLearningLog()`:
+Capture runs while `captureWhen` is truthy. The key starts a fresh session when the account changes. To log your own events, use `useLearningLog()`:
 
 ```ts
 const log = useLearningLog();
@@ -132,16 +143,64 @@ for await (const insight of learning.insights.list({ workflowId: "checkout" })) 
 }
 ```
 
-Get the Skill for a Workflow, or export a Trajectory as ATIF:
+Inspect individual attempts before interpreting a rate. Learning can use several runs to assess one goal. An unknown outcome stays out of the completion rate.
 
 ```ts
-const skill = await learning.skills.get("checkout");
-const atif = await learning.trajectories.getAtif(trajectoryId);
+const metrics = await learning.workflows.getMetrics("checkout");
+console.log(metrics.completionRate, metrics.completionUnknown);
+for await (const attempt of learning.workflows.listAttempts("checkout")) {
+  console.log(attempt.definitionVersion, attempt.completion);
+}
 ```
+
+## Review and publish one Skill
+
+Use an account token on the server for review. Pass the draft version and digest into the preview. Ask the reviewer to approve that exact preview before publishing. Keep one idempotency key per decision.
+
+```ts
+const review = createLearningSdk({
+  accessToken: getCurrentAccessToken,
+  organizationId,
+  projectId,
+});
+const draft = await review.skills.getDraft("checkout");
+if (!draft.filesDigest) throw new Error("Wait for a completed draft.");
+const change = {
+  kind: "publish-skill",
+  workflowId: draft.workflowId,
+  expectedVersion: draft.version,
+  filesDigest: draft.filesDigest,
+} as const;
+const preview = await review.releases.preview(change);
+if (await approve(draft.files, preview)) {
+  await review.releases.publish(change, {
+    expectedRegistryRevision: preview.expectedRegistryRevision,
+    reviewedManifestDigest: preview.manifestDigest,
+    idempotencyKey: decisionId,
+  });
+}
+```
+
+Your app supplies `getCurrentAccessToken`, `approve` and a durable `decisionId`. If the service reports a conflict, fetch a fresh preview for review. For a lost reply retry with the same key, inputs and preconditions.
+
+## Run a published Skill
+
+Configure a runtime destination in Learning. Follow tracks the Project release head. Pin keeps a selected release until you change it. Use the runtime destination ID. Its owning agent may have a different ID.
+
+```ts
+const result = await learning.runtime.downloadSkillBundle(destinationId);
+if (result.status === "downloaded") {
+  await installReviewedBundle(result.bytes);
+}
+```
+
+Your runtime handles installation. Check access again before reusing a bundle by sending its ETag as `ifNoneMatch` to the same destination. Reuse bytes only on `"not-modified"`. Stop serving the cached bundle if the request fails. A draft can differ from the release.
+
+See the [server contract](docs/SERVER-CONTRACT.md) for Recording review, versioned edits, rollback, Evals, permissions and the breaking changes.
 
 ## Send agent transcripts
 
-If your agent keeps transcripts, send them from your server and attach them to the user's Trajectory:
+Submit redacted evidence under an authorized source. The Trajectory ID identifies the evidence within that source. Reusing a browser Trajectory ID alone does not link an agent run to it.
 
 ```ts
 await learning.evidence.submit({
@@ -167,7 +226,7 @@ await learning.users.erase(session.user.id);
 | [`learning-sdk`](packages/learning-sdk) | Everything. The root entry is the server SDK and the ATIF codec. `learning-sdk/browser` is the browser capture. |
 | [`@learning-sdk/ag-ui`](packages/ag-ui) | Capture external agent threads from server-side AG-UI middleware or an async event stream. |
 | [`@learning-sdk/server`](packages/server) | Only the server SDK. |
-| [`@learning-sdk/browser`](packages/browser) | Only the browser capture (under 5 KB gzipped). |
+| [`@learning-sdk/browser`](packages/browser) | Only the browser capture (about 5 KiB gzipped). |
 | [`@learning-sdk/react`](packages/react), [`vue`](packages/vue), [`angular`](packages/angular) | Automatic capture in framework apps. |
 | [`@learning-sdk/atif`](packages/atif) | Only the ATIF v1.8 codec. |
 | [`@learning-sdk/core`](packages/core) | `LearningError` and the page types the others share. |

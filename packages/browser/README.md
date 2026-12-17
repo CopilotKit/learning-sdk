@@ -12,4 +12,6 @@ const capture = createCapture({
 capture.log("reservation.changed", { change: "seat" });
 ```
 
+Call `capture.end()` before signing out or switching accounts. Start a fresh capture for the next user.
+
 See the [quickstart](https://github.com/CopilotKit/learning-sdk#readme).

@@ -14,7 +14,7 @@ import { LearningProvider } from "@learning-sdk/react";
 function AppRoot() {
   const { user } = useAuth();
   return (
-    <LearningProvider captureWhen={user}>
+    <LearningProvider key={user?.id} captureWhen={user}>
       <AppRoutes />
     </LearningProvider>
   );
@@ -22,6 +22,7 @@ function AppRoot() {
 ```
 
 A truthy `captureWhen` value enables capture. A falsy value stops it.
+The key starts a fresh capture when the account changes.
 The server gets the user's identity from the verified auth session.
 
 Get a custom-event logger through the React context.

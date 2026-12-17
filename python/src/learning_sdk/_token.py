@@ -10,11 +10,13 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
 _PURPOSE = b"learning-sdk capture token v1"
 _MAX_TOKEN_LENGTH = 8192
+_DIGEST = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 def _b64url(data: bytes) -> str:
@@ -35,12 +37,18 @@ class CaptureTokenPayload:
     user: str
     issued_at: int
     expires_at: int
+    setup_test_digest: str | None = None
 
     def to_wire(self) -> dict[str, Any]:
         return {
             "joinToken": self.join_token,
             "socketUrl": self.socket_url,
             "trajectoryId": self.trajectory_id,
+            **(
+                {"setupTestDigest": self.setup_test_digest}
+                if self.setup_test_digest is not None
+                else {}
+            ),
             "user": self.user,
             "issuedAt": self.issued_at,
             "expiresAt": self.expires_at,
@@ -56,6 +64,13 @@ def decode_capture_token(token: object) -> CaptureTokenPayload | None:
         return None
     try:
         data = json.loads(_unb64url(parts[1]).decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        setup_test_digest = data.get("setupTestDigest")
+        if "setupTestDigest" in data and (
+            not isinstance(setup_test_digest, str) or not _DIGEST.fullmatch(setup_test_digest)
+        ):
+            return None
         payload = CaptureTokenPayload(
             join_token=data["joinToken"],
             socket_url=data["socketUrl"],
@@ -63,12 +78,18 @@ def decode_capture_token(token: object) -> CaptureTokenPayload | None:
             user=data["user"],
             issued_at=data["issuedAt"],
             expires_at=data["expiresAt"],
+            setup_test_digest=setup_test_digest,
         )
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         return None
     if not all(
         isinstance(value, str)
-        for value in (payload.join_token, payload.socket_url, payload.trajectory_id, payload.user)
+        for value in (
+            payload.join_token,
+            payload.socket_url,
+            payload.trajectory_id,
+            payload.user,
+        )
     ) or not all(
         isinstance(value, int) and not isinstance(value, bool)
         for value in (payload.issued_at, payload.expires_at)
@@ -105,6 +126,6 @@ class CaptureTokenSigner:
             return None
         if not hmac.compare_digest(expected, self._mac(f"v1.{body}".encode())):
             return None
-        if not hmac.compare_digest(payload.user, self.user_digest(user_id)):
+        if not hmac.compare_digest(payload.user.encode(), self.user_digest(user_id).encode()):
             return None
         return payload

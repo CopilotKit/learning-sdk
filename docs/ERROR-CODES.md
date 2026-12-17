@@ -42,5 +42,6 @@ Python raises the codes marked `yes` in the last column. The rest belong to the 
 
 - Retry only a `retryable` error, with backoff.
 - Retry `evidence.submit` with the same batch ID and the same content. The server answers a repeat with the first receipt.
-- Retry `users.erase` with the same `idempotencyKey`.
+- Retry `users.erase` and account writes with the same `idempotencyKey`, request body and preconditions. After a version or preview conflict, read and review the new state before deciding again.
+- A failed download never authorizes a cached bundle. Only a successful `not-modified` response does.
 - The browser capture retries on its own, without limit, with backoff of 1, 2, 4, 8 and then 10 seconds.

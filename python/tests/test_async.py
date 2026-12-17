@@ -2,7 +2,6 @@ import unittest
 
 import httpx
 from fake import ROOT, Fake, body, reply
-
 from learning_sdk import AsyncPage, LearningError
 
 WORKFLOWS = f"{ROOT}/learning/workflows"
@@ -37,11 +36,14 @@ class AsyncClientTest(unittest.IsolatedAsyncioTestCase):
             return reply(200, {"trajectoryId": trajectory_id, "joinToken": "j"})
 
         fake = Fake({"POST /api/trajectories/join": join})
-        learning = fake.async_()
-        first = await learning.capture.create_token(user_id="u")
-        again = await learning.capture.create_token(user_id="u", resume=first.token)
+        async with fake.async_() as learning:
+            first = await learning.capture.create_token(user_id="u")
+            again = await learning.capture.create_token(user_id="u", resume=first.token)
         self.assertEqual(again.trajectory_id, first.trajectory_id)
-        await learning.aclose()
+        self.assertEqual(
+            [body(call) for call in fake.calls],
+            [{"trajectoryId": first.trajectory_id, "endUserId": "u"}] * 2,
+        )
 
     async def test_accepts_an_async_token_function(self) -> None:
         async def token() -> str:

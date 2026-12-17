@@ -8,7 +8,7 @@ import { fakeIntelligence, ROOT } from "./support/fake-intelligence";
 afterEach(() => vi.restoreAllMocks());
 
 const workflows = {
-  items: [{ workflowId: "checkout", version: 1, acceptance: "accepted" }],
+  items: [{ workflowId: "checkout", version: 1, capabilities: [], acceptance: "accepted" }],
   nextCursor: null,
 };
 

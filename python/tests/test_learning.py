@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 
 import httpx
 from fake import ROOT, Fake, reply
-
 from learning_sdk import LearningError, Page, RevisionRef
 
 WORKFLOWS = f"{ROOT}/learning/workflows"
@@ -65,7 +64,7 @@ class WorkflowsTest(unittest.TestCase):
         workflows = fake.sync().workflows
         self.assertEqual(workflows.list().items[0].human_decisions, ["approve"])
         self.assertEqual(workflows.get("w1").name, "Refund")
-        self.assertEqual(workflows.list_occurrences("w1").items[0].completion, "completed")
+        self.assertEqual(workflows.list_attempts("w1").items[0].completion, "completed")
         citations = workflows.list_citations("w1")
         self.assertEqual(citations.items[0].kind, "contrary")
         self.assertEqual(
@@ -117,7 +116,7 @@ class WorkflowsTest(unittest.TestCase):
                         "workflowId": "w1",
                         "version": 3,
                         "files": {"SKILL.md": "# Refund"},
-                        "filesDigest": "d",
+                        "filesDigest": "d" * 64,
                     },
                 ),
                 f"GET {WORKFLOWS}/w1/checkpoints/3": reply(
@@ -126,20 +125,20 @@ class WorkflowsTest(unittest.TestCase):
                         "workflowId": "w1",
                         "version": 3,
                         "files": {},
-                        "filesDigest": "d",
+                        "filesDigest": "d" * 64,
                         "reviewerId": "acct",
                     },
                 ),
             }
         )
         skills = fake.sync().skills
-        self.assertEqual(skills.get("w1").files["SKILL.md"], "# Refund")
+        self.assertEqual(skills.get_draft("w1").files["SKILL.md"], "# Refund")
         self.assertEqual(
-            skills.get_checkpoint("w1", version=3, files_digest="d").reviewer_id, "acct"
+            skills.get_checkpoint("w1", version=3, files_digest="d" * 64).reviewer_id, "acct"
         )
-        self.assertEqual(fake.calls[-1].url.params["filesDigest"], "d")
+        self.assertEqual(fake.calls[-1].url.params["filesDigest"], "d" * 64)
         with self.assertRaises(LearningError):
-            skills.get_checkpoint("w1", version=-1, files_digest="d")
+            skills.get_checkpoint("w1", version=-1, files_digest="d" * 64)
 
 
 class PaginationTest(unittest.TestCase):
@@ -172,6 +171,12 @@ class PaginationTest(unittest.TestCase):
             list(fake.sync().workflows.list())
         self.assertEqual(caught.exception.code, "INVALID_RESPONSE")
 
+    def test_requires_an_explicit_end_of_page(self) -> None:
+        fake = Fake({f"GET {WORKFLOWS}": reply(200, {"items": [WORKFLOW]})})
+        with self.assertRaises(LearningError) as caught:
+            fake.sync().workflows.list()
+        self.assertEqual(caught.exception.code, "INVALID_RESPONSE")
+
     def test_pins_the_graph_revision_from_the_first_page(self) -> None:
         def graph(request: httpx.Request) -> httpx.Response:
             cursor = request.url.params.get("cursor")
@@ -200,6 +205,11 @@ class TrajectoriesTest(unittest.TestCase):
             "endUserName": "Ada",
             "eventCount": 5,
             "closure": {"closedAt": "2026-01-01T00:00:00Z", "reason": "explicit_finish"},
+            "learning": {
+                "outcome": "complete",
+                "correction": "uncorrected",
+                "workflows": [{"workflowId": "w1", "name": "Refund"}],
+            },
         }
         fake = Fake(
             {
@@ -217,8 +227,10 @@ class TrajectoriesTest(unittest.TestCase):
         self.assertEqual((listed.user_id, listed.user_name), ("user_7", "Ada"))
         self.assertEqual(dict(fake.calls[-1].url.params), {"closed": "true", "outcome": "complete"})
         got = trajectories.get("t1")
-        assert got.closure is not None
+        assert got.closure is not None and got.learning is not None
         self.assertEqual(got.closure.reason, "explicit_finish")
+        self.assertEqual(got.learning.workflows[0].workflow_id, "w1")
+        self.assertIsNone(got.learning.evals)
         self.assertEqual(len(trajectories.get_atif("t1").bundles), 1)
 
     def test_walks_event_history_pinned_to_the_first_page(self) -> None:
@@ -245,13 +257,19 @@ class TrajectoriesTest(unittest.TestCase):
             )
 
         fake = Fake({f"GET {ROOT}/trajectories/t1/events": events})
-        found = [
-            event.event_id for event in fake.sync().trajectories.list_events("t1", order="asc")
-        ]
+        trajectories = fake.sync().trajectories
+        first = trajectories.list_events("t1", order="asc")
+        found = [event.event_id for event in first]
         self.assertEqual(found, ["e1", "e2"])
         self.assertEqual(fake.calls[1].url.params["mode"], "history")
         self.assertNotIn("through", fake.calls[1].url.params)
         self.assertEqual(fake.calls[2].url.params["through"], "end")
+        self.assertEqual(first.through_cursor, "end")
+        remaining = trajectories.list_events(
+            "t1", order="asc", through=first.through_cursor, cursor=first.next_cursor
+        )
+        self.assertEqual([event.event_id for event in remaining], ["e2"])
+        self.assertEqual(fake.calls[-1].url.params["through"], "end")
 
     def test_refuses_an_atif_reply_without_bundles(self) -> None:
         fake = Fake({f"GET {ROOT}/trajectories/t1": reply(200, {"bundles": [{}]})})
