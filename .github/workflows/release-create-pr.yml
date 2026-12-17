@@ -34,7 +34,7 @@ permissions:
 jobs:
   create-release-pr:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read

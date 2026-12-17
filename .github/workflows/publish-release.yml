@@ -52,7 +52,7 @@ jobs:
   # Decides whether this run releases, and which commit it builds.
   plan:
     if: github.event_name == 'push' || inputs.mode == 'prerelease' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -104,7 +104,7 @@ jobs:
   build:
     needs: plan
     if: needs.plan.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -186,7 +186,7 @@ jobs:
     concurrency:
       group: release-publish-npm-${{ needs.build.outputs.mode == 'prerelease' && github.ref || 'stable' }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
     environment: npm
     permissions:
@@ -232,7 +232,7 @@ jobs:
     concurrency:
       group: release-publish-python-${{ needs.build.outputs.mode == 'prerelease' && github.ref || 'stable' }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 10
     environment: pypi
     permissions:
@@ -277,7 +277,7 @@ jobs:
     concurrency:
       group: release-github-release-${{ needs.build.outputs.mode == 'prerelease' && github.ref || 'stable' }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -319,7 +319,7 @@ jobs:
       always() && ((needs.plan.result == 'failure' && github.event_name == 'push') ||
         (needs.build.result != 'skipped' &&
           needs.build.outputs.mode == 'stable' && needs.build.outputs.dry_run != 'true'))
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Post to #engr
